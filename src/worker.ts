@@ -12,6 +12,7 @@ const DEFAULT_PORT = 4319;
 const SWARM_DIR = path.join(os.homedir(), '.orca-swarm');
 const EVENTS_FILE = path.join(SWARM_DIR, 'events.jsonl');
 const BRIDGE_TOKEN_FILE = path.join(SWARM_DIR, 'bridge.token');
+const BRIDGE_PID_FILE = path.join(SWARM_DIR, 'bridge.pid');
 const WORKER_IPC_FILE = path.join(SWARM_DIR, 'worker-ipc.json');
 const MAX_IPC_BODY_BYTES = 16 * 1024;
 const MAX_RPC_INPUT_BYTES = 64 * 1024;
@@ -113,6 +114,7 @@ const RESUMABLE_AGENTS = new Set<ResumableAgent>([
 ]);
 
 let serverProcess: ChildProcess | null = null;
+let activeBridgePort = DEFAULT_PORT;
 let startServerPromise: Promise<void> | null = null;
 let ipcServer: http.Server | null = null;
 let disposables: Disposable[] = [];
@@ -353,6 +355,7 @@ function isServerRunning(port = DEFAULT_PORT): Promise<boolean> {
  */
 async function startServerIfNotRunning(port = DEFAULT_PORT, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return;
+  activeBridgePort = port;
 
   if (!startServerPromise) {
     startServerPromise = (async () => {
@@ -370,7 +373,7 @@ async function startServerIfNotRunning(port = DEFAULT_PORT, signal?: AbortSignal
 
         try {
           serverProcess = spawn(process.execPath || 'node', [serverScript], {
-            detached: true,
+            detached: false,
             stdio: 'ignore',
             env: {
               ...process.env,
@@ -378,7 +381,6 @@ async function startServerIfNotRunning(port = DEFAULT_PORT, signal?: AbortSignal
               ORCA_SWARM_PORT: String(port)
             }
           });
-          serverProcess.unref();
 
           for (let i = 0; i < 15; i++) {
             if (signal?.aborted) break;
@@ -1311,6 +1313,7 @@ function callBridgeHttp(
     };
     if (token) {
       headers['X-Orca-Swarm-Token'] = token;
+      headers['Authorization'] = `Bearer ${token}`;
     }
     if (payloadStr !== null) {
       headers['Content-Type'] = 'application/json';
@@ -1867,16 +1870,23 @@ function startBridgeSseClient(orca: OrcaWorkerApi, port: number): void {
       sseRes = null;
     }
 
+    const sseToken = readBridgeToken();
+    const sseHeaders: Record<string, string> = {
+      Host: `127.0.0.1:${port}`,
+      Accept: 'text/event-stream',
+      'Cache-Control': 'no-cache'
+    };
+    if (sseToken) {
+      sseHeaders['Authorization'] = `Bearer ${sseToken}`;
+      sseHeaders['X-Orca-Swarm-Token'] = sseToken;
+    }
+
     const req = http.get(
       {
         hostname: '127.0.0.1',
         port,
         path: '/events',
-        headers: {
-          Host: `127.0.0.1:${port}`,
-          Accept: 'text/event-stream',
-          'Cache-Control': 'no-cache'
-        }
+        headers: sseHeaders
       },
       (res) => {
         if (!sseActive) {
@@ -1978,14 +1988,29 @@ function startBridgeSseClient(orca: OrcaWorkerApi, port: number): void {
 export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   const parsedPort = parseInt(process.env.ORCA_SWARM_PORT || String(DEFAULT_PORT), 10);
   const port = Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : DEFAULT_PORT;
+  activeBridgePort = port;
 
   // 1. Start bridge server in the background if not running, open worker IPC, and start SSE relay
   await startServerIfNotRunning(port);
+  const initialToken = readBridgeToken();
+  if (initialToken) {
+    try {
+      orca.panels.post('swarm.token', { token: initialToken });
+    } catch {
+      // Panel may not be open yet; it will request `bridge.token` when mounted
+    }
+  }
   await startWorkerIpc(orca);
   startBridgeSseClient(orca, port);
   syncStatusBarFromKnownStates(orca);
 
-  // 2. Register panel RPC handlers (`bridge.rpc` and `swarm.openTab`)
+  // 2. Register panel RPC handlers (`bridge.token`, `bridge.rpc`, and `swarm.openTab`)
+  const bridgeTokenSub = orca.panels.handle('bridge.token', async (_input, ctx) => {
+    await startServerIfNotRunning(port, ctx?.signal);
+    return { ok: true, token: readBridgeToken() || '' };
+  });
+  disposables.push(bridgeTokenSub);
+
   const bridgeRpcSub = orca.panels.handle('bridge.rpc', async (input, ctx) => {
     const validated = validateBridgeRpcInput(input);
 
@@ -2152,6 +2177,112 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
   }
 }
 
+async function stopBridgeServer(port: number): Promise<void> {
+  const running = await isServerRunning(port);
+  if (running) {
+    const token = readBridgeToken();
+    if (token) {
+      await new Promise<void>((resolve) => {
+        const req = http.request(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/api/shutdown',
+            method: 'POST',
+            timeout: 1500,
+            headers: {
+              Host: `127.0.0.1:${port}`,
+              'Content-Type': 'application/json',
+              'Content-Length': 2,
+              'X-Orca-Swarm-Token': token,
+              Authorization: `Bearer ${token}`
+            }
+          },
+          (res) => {
+            res.resume();
+            resolve();
+          }
+        );
+        req.on('error', () => resolve());
+        req.on('timeout', () => {
+          req.destroy();
+          resolve();
+        });
+        req.write('{}');
+        req.end();
+      });
+
+      for (let i = 0; i < 10; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        if (!(await isServerRunning(port))) {
+          break;
+        }
+      }
+    }
+  }
+
+  if (serverProcess) {
+    const proc = serverProcess;
+    serverProcess = null;
+    if (!proc.killed && proc.exitCode === null) {
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // Ignore process termination errors
+      }
+      const exited = await new Promise<boolean>((resolve) => {
+        if (proc.exitCode !== null) {
+          resolve(true);
+          return;
+        }
+        const timer = setTimeout(() => resolve(false), 500);
+        proc.once('exit', () => {
+          clearTimeout(timer);
+          resolve(true);
+        });
+      });
+      if (!exited && proc.exitCode === null) {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // Ignore force-kill errors
+        }
+      }
+    }
+  }
+
+  if (await isServerRunning(port)) {
+    try {
+      if (fs.existsSync(BRIDGE_PID_FILE)) {
+        const raw = fs.readFileSync(BRIDGE_PID_FILE, 'utf8').trim();
+        const parsed = raw ? (JSON.parse(raw) as { pid?: unknown; port?: unknown }) : null;
+        if (
+          parsed &&
+          typeof parsed.pid === 'number' &&
+          Number.isInteger(parsed.pid) &&
+          parsed.pid > 1 &&
+          parsed.pid !== process.pid &&
+          parsed.port === port
+        ) {
+          try {
+            process.kill(parsed.pid, 'SIGTERM');
+          } catch {
+            // Ignore ESRCH or permission errors
+          }
+          for (let i = 0; i < 10; i++) {
+            await new Promise((r) => setTimeout(r, 100));
+            if (!(await isServerRunning(port))) {
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore PID file read/parse errors
+    }
+  }
+}
+
 /**
  * Plugin deactivation hook called by Orca when unloading or disabling the plugin.
  */
@@ -2184,14 +2315,7 @@ export async function deactivate(): Promise<void> {
   }
   removeOwnWorkerIpcFile();
 
-  if (serverProcess && !serverProcess.killed) {
-    try {
-      serverProcess.kill();
-    } catch {
-      // Ignore process termination errors
-    }
-    serverProcess = null;
-  }
+  await stopBridgeServer(activeBridgePort);
 }
 
 export { activate };

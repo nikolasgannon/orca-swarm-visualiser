@@ -2,7 +2,6 @@
 <html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
-  <meta name="orca-swarm-token" content="" />
   <meta name="referrer" content="no-referrer" />
   <title>Swarm · Orca ADE</title>
   <style>
@@ -1315,13 +1314,23 @@ function showPanelStatusBanner(kind, text) {
   }, 6000);
 }
 
+let bridgeToken = '';
+function setBridgeToken(nextToken) {
+  if (typeof nextToken === 'string' && nextToken.trim()) {
+    bridgeToken = nextToken.trim();
+  }
+}
 function getBridgeToken() {
-  return document.querySelector('meta[name="orca-swarm-token"]')?.getAttribute('content') || '';
+  return bridgeToken;
 }
 function bridgeJsonHeaders() {
   const token = getBridgeToken();
   return token
-    ? { 'Content-Type': 'application/json', 'X-Orca-Swarm-Token': token }
+    ? {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'X-Orca-Swarm-Token': token
+      }
     : { 'Content-Type': 'application/json' };
 }
 async function bridgeFetch(path, options = {}) {
@@ -1362,11 +1371,17 @@ async function bridgeFetch(path, options = {}) {
   }
 
   const fetchOpts = { method };
+  const token = getBridgeToken();
   if (method !== 'GET' && method !== 'HEAD') {
     fetchOpts.headers = options.headers || bridgeJsonHeaders();
     if (rawBody !== undefined) fetchOpts.body = rawBody;
-  } else if (options.headers) {
-    fetchOpts.headers = options.headers;
+  } else if (options.headers || token) {
+    const headers = options.headers ? { ...options.headers } : {};
+    if (token) {
+      if (!headers.Authorization) headers.Authorization = `Bearer ${token}`;
+      if (!headers['X-Orca-Swarm-Token']) headers['X-Orca-Swarm-Token'] = token;
+    }
+    fetchOpts.headers = headers;
   }
   return fetch(path, fetchOpts);
 }
@@ -5861,6 +5876,17 @@ function connectLiveStream() {
 
     if (typeof window.orca?.plugin?.on === 'function') {
       try {
+        const tokenSub = window.orca.plugin.on('swarm.token', (msg) => {
+          if (msg && typeof msg === 'object' && typeof msg.token === 'string') {
+            setBridgeToken(msg.token);
+          }
+        });
+        if (tokenSub && typeof tokenSub.dispose === 'function') panelDisposables.push(tokenSub);
+      } catch (err) {
+        console.warn('[Swarm ADE] Could not subscribe to swarm.token:', err);
+      }
+
+      try {
         const sub = window.orca.plugin.on('swarm.sse', (msg) => {
           if (!msg || typeof msg !== 'object') return;
           const evName = msg.event || msg.type;
@@ -5875,6 +5901,14 @@ function connectLiveStream() {
       } catch (err) {
         console.warn('[Swarm ADE] Could not subscribe to swarm.sse:', err);
       }
+    }
+
+    if (typeof window.orca?.plugin?.request === 'function') {
+      window.orca.plugin.request('bridge.token', {}).then((res) => {
+        if (res && typeof res === 'object' && typeof res.token === 'string') {
+          setBridgeToken(res.token);
+        }
+      }).catch(() => {});
     }
 
     if (typeof window.orca?.on === 'function') {

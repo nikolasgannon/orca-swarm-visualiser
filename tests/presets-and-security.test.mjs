@@ -433,3 +433,106 @@ test('zero-telemetry static audit: no external network URLs or telemetry in serv
   assert.doesNotMatch(stripComments(workerSrc), /process\.env\s*\[/);
   assert.doesNotMatch(stripComments(serverSrc), /process\.env\s*\[/);
 });
+
+test('bridge auth gates GET /, /api/snapshot, /events, and POST routes without leaking BRIDGE_TOKEN in HTML', async () => {
+  let shutdownCalled = false;
+  const server = createServer({
+    onShutdown: () => {
+      shutdownCalled = true;
+    }
+  });
+  openServers.push(server);
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const port = addr.port;
+
+  function httpReq(method, urlPath, { headers = {}, body = null, streamOnly = false } = {}) {
+    return new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          hostname: '127.0.0.1',
+          port,
+          path: urlPath,
+          method,
+          headers: {
+            Host: `127.0.0.1:${port}`,
+            ...headers
+          }
+        },
+        (res) => {
+          if (streamOnly) {
+            const result = { status: res.statusCode, headers: res.headers };
+            res.destroy();
+            resolve(result);
+            return;
+          }
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => { raw += chunk; });
+          res.on('end', () => {
+            resolve({ status: res.statusCode, headers: res.headers, body: raw });
+          });
+        }
+      );
+      req.on('error', reject);
+      if (body !== null) req.write(body);
+      req.end();
+    });
+  }
+
+  // Health remains accessible without token
+  const healthRes = await httpReq('GET', '/api/health');
+  assert.equal(healthRes.status, 200);
+
+  // Unauthenticated GET /, /api/snapshot, /events, and POST /api/terminal/send all return 401
+  for (const [method, urlPath, body] of [
+    ['GET', '/', null],
+    ['GET', '/api/snapshot', null],
+    ['GET', '/events', null],
+    ['POST', '/api/terminal/send', '{}'],
+    ['POST', '/api/shutdown', '{}']
+  ]) {
+    const res = await httpReq(method, urlPath, {
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body
+    });
+    assert.equal(res.status, 401, `Expected 401 for unauthenticated ${method} ${urlPath}, got ${res.status}`);
+  }
+
+  // Authenticated GET / returns 200 and does NOT embed BRIDGE_TOKEN or meta[name="orca-swarm-token"]
+  const authHtml = await httpReq('GET', '/', {
+    headers: { Authorization: `Bearer ${BRIDGE_TOKEN}` }
+  });
+  assert.equal(authHtml.status, 200);
+  assert.ok(!authHtml.body.includes(BRIDGE_TOKEN), 'HTML response must not contain BRIDGE_TOKEN');
+  assert.ok(!authHtml.body.includes('orca-swarm-token'), 'HTML response must not contain orca-swarm-token meta tag');
+
+  // Authenticated GET /api/snapshot returns 200 JSON
+  const authSnap = await httpReq('GET', '/api/snapshot', {
+    headers: { Authorization: `Bearer ${BRIDGE_TOKEN}` }
+  });
+  assert.equal(authSnap.status, 200);
+  assert.ok(JSON.parse(authSnap.body));
+
+  // Authenticated GET /events returns 200 text/event-stream
+  const authSse = await httpReq('GET', '/events', {
+    headers: { Authorization: `Bearer ${BRIDGE_TOKEN}` },
+    streamOnly: true
+  });
+  assert.equal(authSse.status, 200);
+  assert.match(String(authSse.headers['content-type'] || ''), /text\/event-stream/i);
+
+  // Authenticated POST /api/shutdown returns 200 and triggers onShutdown
+  const authShutdown = await httpReq('POST', '/api/shutdown', {
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${BRIDGE_TOKEN}`
+    },
+    body: '{}'
+  });
+  assert.equal(authShutdown.status, 200);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(shutdownCalled, true);
+});

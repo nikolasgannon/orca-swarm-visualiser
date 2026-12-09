@@ -19,6 +19,7 @@ export const ORCA_SWARM_DIR = path.join(os.homedir(), '.orca-swarm');
 export const EVENTS_FILE = path.join(ORCA_SWARM_DIR, 'events.jsonl');
 export const PRESETS_FILE = path.join(ORCA_SWARM_DIR, 'presets.json');
 export const TOKEN_FILE = path.join(ORCA_SWARM_DIR, 'bridge.token');
+export const PID_FILE = path.join(ORCA_SWARM_DIR, 'bridge.pid');
 export const WORKER_IPC_FILE = path.join(ORCA_SWARM_DIR, 'worker-ipc.json');
 export const BRIDGE_TOKEN = (process.env.ORCA_SWARM_TOKEN && process.env.ORCA_SWARM_TOKEN.trim())
   || crypto.randomBytes(32).toString('hex');
@@ -3403,7 +3404,7 @@ function hasValidBridgeToken(req) {
 }
 
 // HTTP Request Handler
-async function handleRequest(req, res) {
+async function handleRequest(req, res, { onShutdown } = {}) {
   applySecurityHeaders(res);
 
   const expectedPort = req.socket?.localPort || activePort || PORT;
@@ -3444,11 +3445,6 @@ async function handleRequest(req, res) {
     return;
   }
 
-  if (req.method === 'POST' && !hasValidBridgeToken(req)) {
-    sendJson(res, 401, { ok: false, error: 'Missing or invalid X-Orca-Swarm-Token' });
-    return;
-  }
-
   let parsedUrl;
   try {
     parsedUrl = new URL(req.url || '/', `http://127.0.0.1:${expectedPort}`);
@@ -3458,9 +3454,29 @@ async function handleRequest(req, res) {
   }
   const pathname = parsedUrl.pathname;
 
-  if (req.method === 'GET' && pathname === '/favicon.ico') {
+  if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/favicon.ico') {
     res.writeHead(204);
     res.end();
+    return;
+  }
+
+  const isUnauthenticatedHealthRoute =
+    (req.method === 'GET' || req.method === 'HEAD') &&
+    (pathname === '/health' || pathname === '/api/health');
+
+  if (!isUnauthenticatedHealthRoute && !hasValidBridgeToken(req)) {
+    res.setHeader('WWW-Authenticate', 'Bearer realm="orca-swarm-bridge"');
+    sendJson(res, 401, { ok: false, error: 'Missing or invalid bridge bearer token' });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/api/shutdown') {
+    sendJson(res, 200, { ok: true, stopping: true });
+    if (typeof onShutdown === 'function') {
+      res.on('finish', () => {
+        setImmediate(() => onShutdown());
+      });
+    }
     return;
   }
 
@@ -4332,7 +4348,7 @@ async function handleRequest(req, res) {
             'Content-Security-Policy': htmlCsp,
             'Cache-Control': 'no-store'
           });
-          res.end(`<!DOCTYPE html><html><head><meta name="orca-swarm-token" content="${BRIDGE_TOKEN}"><title>Swarm Visualiser</title></head><body style="font-family:system-ui,sans-serif;padding:40px;background:#09090b;color:#f4f4f5"><h2>Swarm Visualiser Bridge Active</h2><p>Server listening on port ${expectedPort}. Awaiting index.html in bridge/public.</p><p>SSE stream available at <a href="/events" style="color:#60a5fa">/events</a>.</p></body></html>`);
+          res.end(`<!DOCTYPE html><html><head><title>Swarm Visualiser</title></head><body style="font-family:system-ui,sans-serif;padding:40px;background:#09090b;color:#f4f4f5"><h2>Swarm Visualiser Bridge Active</h2><p>Server listening on port ${expectedPort}. Awaiting index.html in bridge/public.</p><p>SSE stream available at <a href="/events" style="color:#60a5fa">/events</a>.</p></body></html>`);
           return;
         }
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -4368,16 +4384,7 @@ async function handleRequest(req, res) {
               res.end();
               return;
             }
-            const injectedHtml = htmlRaw.includes('<meta name="orca-swarm-token"')
-              ? htmlRaw.replace(
-                  /<meta\s+name="orca-swarm-token"\s+content="[^"]*"\s*\/?>/i,
-                  `<meta name="orca-swarm-token" content="${BRIDGE_TOKEN}" />`
-                )
-              : htmlRaw.replace(
-                  /<head>/i,
-                  `<head>\n  <meta name="orca-swarm-token" content="${BRIDGE_TOKEN}" />`
-                );
-            const buf = Buffer.from(injectedHtml, 'utf8');
+            const buf = Buffer.from(htmlRaw, 'utf8');
             res.writeHead(200, {
               'Content-Type': contentType,
               'Content-Length': buf.length,
@@ -4421,9 +4428,9 @@ async function handleRequest(req, res) {
 }
 
 // Server factory & lifecycle
-export function createServer() {
+export function createServer(options = {}) {
   return http.createServer((req, res) => {
-    Promise.resolve(handleRequest(req, res)).catch(err => {
+    Promise.resolve(handleRequest(req, res, options)).catch(err => {
       console.error('[swarm-server] Request error:', err);
       if (!res.headersSent) {
         sendJson(res, 500, { ok: false, error: 'Internal server error' });
@@ -4434,16 +4441,41 @@ export function createServer() {
   });
 }
 
+function writePidFile(port) {
+  try {
+    fs.writeFileSync(PID_FILE, JSON.stringify({ pid: process.pid, port }) + '\n', { encoding: 'utf8', mode: 0o600 });
+    try { fs.chmodSync(PID_FILE, 0o600); } catch {}
+  } catch {
+    // Ignore PID file write errors
+  }
+}
+
+function removeOwnPidFile() {
+  try {
+    if (!fs.existsSync(PID_FILE)) return;
+    const raw = fs.readFileSync(PID_FILE, 'utf8').trim();
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.pid === process.pid) {
+      fs.unlinkSync(PID_FILE);
+    }
+  } catch {
+    // Ignore PID file cleanup errors
+  }
+}
+
 export function startServer(port = PORT, host = HOST) {
   ensureSwarmStorage({ writeToken: true });
   activePort = port;
-  const server = createServer();
+  let shuttingDown = false;
+  const server = createServer({ onShutdown: () => shutdown() });
 
   server.listen(port, host, () => {
     const addr = server.address();
     if (addr && typeof addr === 'object' && addr.port) {
       activePort = addr.port;
     }
+    writePidFile(activePort);
     const displayHost = host === '0.0.0.0' ? '127.0.0.1' : host;
     console.log(`[swarm-server] Swarm Visualiser Bridge running at http://${displayHost}:${activePort}`);
     console.log(`[swarm-server] Static files served from ${PUBLIC_DIR}`);
@@ -4461,9 +4493,12 @@ export function startServer(port = PORT, host = HOST) {
   pollOrca().finally(() => scheduleNextPoll());
 
   function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log('\n[swarm-server] Shutting down bridge gracefully...');
     pollStopped = true;
     pollLoopStarted = false;
+    removeOwnPidFile();
     if (pollTimer) {
       clearTimeout(pollTimer);
       pollTimer = null;
@@ -4483,10 +4518,19 @@ export function startServer(port = PORT, host = HOST) {
         client.end();
       } catch {}
     }
+    const forceExitTimer = setTimeout(() => {
+      process.exit(0);
+    }, 2000);
+    if (typeof forceExitTimer.unref === 'function') forceExitTimer.unref();
+
     server.close(() => {
+      clearTimeout(forceExitTimer);
       console.log('[swarm-server] Server stopped.');
       process.exit(0);
     });
+    if (typeof server.closeAllConnections === 'function') {
+      server.closeAllConnections();
+    }
   }
 
   process.on('SIGINT', shutdown);

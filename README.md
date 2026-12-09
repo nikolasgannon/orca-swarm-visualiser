@@ -29,13 +29,13 @@ Once installed, open the far-right sidebar panel in any of three ways:
 
 Inside an active workspace, press `⌘⌥L` (`Command+Option+L` on macOS, `Ctrl+Alt+L` on Windows and Linux) or run `Swarm: Relaunch last preset` to relaunch the most recent preset without reopening the modal.
 
-You can also run the loopback server without Orca installed:
+You can also run the loopback server standalone without Orca installed:
 
 ```bash
 node bridge/server.mjs
 ```
 
-Then open [http://127.0.0.1:4319](http://127.0.0.1:4319) for standalone mode or offline demo data.
+Read the bearer token from `~/.orca-swarm/bridge.token` (mode `0600`) and pass `Authorization: Bearer <token>` (or `X-Orca-Swarm-Token: <token>`) on requests to `http://127.0.0.1:4319`. Inside Orca, the plugin worker delivers the token to the panel via worker-to-panel messaging (`bridge.token` / `swarm.token`) and stops the bridge when the plugin deactivates.
 
 ## Features
 
@@ -80,8 +80,8 @@ The manifest also declares `execution: "trusted-worker"` so `src/worker.ts` can 
 **Local-only boundary**
 
 - **Read-only profile and model discovery**: Scans `~/.claude/agents`, `~/.config/opencode/agent`, `~/.opencode/agent`, `~/.codex/agents`, `~/.agents/agents`, and project `.claude/agents`, `.opencode/agent`, `.codex/agents` folders for Markdown profiles. Reads local model configs and caches in `~/.claude/settings.json`, `~/.claude/cache/model-catalog`, `~/.codex/config.toml`, `~/.codex/models_cache.json`, `~/.config/opencode/opencode.json`, `~/.opencode/opencode.json`, and `~/.gemini/settings.json`.
-- **State written on disk**: Stored solely under `~/.orca-swarm` (mode `0700`) in `presets.json`, `events.jsonl`, `bridge.token`, and `worker-ipc.json` (all mode `0600`).
-- **Loopback networking only**: Binds strictly to `127.0.0.1:4319` (`ORCA_SWARM_HOST=127.0.0.1`) and an ephemeral `127.0.0.1` worker IPC port, blocking foreign `Host`, `Origin`, and cross-site browser requests and requiring `X-Orca-Swarm-Token` on all `POST` endpoints.
+- **State written on disk**: Stored solely under `~/.orca-swarm` (mode `0700`) in `presets.json`, `events.jsonl`, `bridge.token`, `bridge.pid`, and `worker-ipc.json` (all mode `0600`).
+- **Loopback networking only**: Binds strictly to `127.0.0.1:4319` (`ORCA_SWARM_HOST=127.0.0.1`) and an ephemeral `127.0.0.1` worker IPC port, blocking foreign `Host`, `Origin`, and cross-site browser requests and requiring `Authorization: Bearer <token>` (or `X-Orca-Swarm-Token`) on `GET /`, `GET /api/snapshot`, `GET /events`, and all `POST` endpoints (only `/health` and `/api/health` are unauthenticated).
 - **Zero telemetry and zero external assets**: No outbound network calls, no analytics, and no remote fonts or CDN tags (`zeroTelemetry: true` in `GET /api/health`). See [SECURITY.md](./SECURITY.md) for the full threat model and redaction rules.
 
 ## Requirements and limits
