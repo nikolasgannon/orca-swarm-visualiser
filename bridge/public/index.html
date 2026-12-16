@@ -11,30 +11,30 @@
       --tl-label-w: 174px;
     }
     html[data-theme="light"] {
-      --bg: var(--orca-background, #ffffff); --surface: #f8f9fb; --surface-2: #f1f3f6; --hover: #f4f5f7;
-      --border: #e5e7eb; --border-strong: #d1d5db; --text: var(--orca-foreground, #111827); --text-2: #374151;
-      --muted: #6b7280; --dim: #9ca3af; --chip-bg: #eef2f6;
-      --accent-soft: #e0f2fe; --accent-ink: #0369a1; --live: #16a34a; --live-soft: rgba(22, 163, 74, 0.12);
-      --amber: #d97706; --amber-soft: rgba(217, 119, 6, 0.12);
-      --danger: #dc2626; --danger-soft: rgba(220, 38, 38, 0.10);
-      --pill-active-bg: #ffffff; --pill-active-border: #18181b;
-      --pill-idle-bg: #f4f4f5; --pill-idle-border: #e4e4e7;
-      --edge: #c7ccd6; --edge-active: #18181b; --packet: #18181b;
-      --bar-bg: #18181b; --bar-text: #ffffff; --bar-future: #e5e7eb;
-      --tooltip-bg: #ffffff; --shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+      --bg: var(--orca-background, #fafafa); --surface: #ffffff; --surface-2: #f4f4f1; --hover: #f2f2ee;
+      --border: #e7e7e1; --border-strong: #d4d4cb; --text: var(--orca-foreground, #0d0f05); --text-2: #333333;
+      --muted: #6f7068; --dim: #9b9b92; --chip-bg: #eeeeea;
+      --accent-soft: #e8eef7; --accent-ink: #08327d; --live: #007500; --live-soft: rgba(0, 117, 0, 0.10);
+      --amber: #a85a08; --amber-soft: rgba(180, 92, 10, 0.10);
+      --danger: #b91c1c; --danger-soft: rgba(185, 28, 28, 0.09);
+      --pill-active-bg: #ffffff; --pill-active-border: #0d0f05;
+      --pill-idle-bg: #f4f4f1; --pill-idle-border: #e2e2db;
+      --edge: #d0d0c7; --edge-active: #0d0f05; --packet: #0d0f05;
+      --bar-bg: #0d0f05; --bar-text: #fafafa; --bar-future: #e7e7e1;
+      --tooltip-bg: #ffffff; --shadow: 0 4px 14px rgba(13, 15, 5, 0.08);
     }
     html[data-theme="dark"] {
-      --bg: var(--orca-background, #111317); --surface: #16191f; --surface-2: #1e222a; --hover: #1b1f26;
-      --border: #262a33; --border-strong: #373d4a; --text: var(--orca-foreground, #f3f4f6); --text-2: #d1d5db;
-      --muted: #9ca3af; --dim: #6b7280; --chip-bg: #222732;
-      --accent-soft: #172a3d; --accent-ink: #7dd3fc; --live: #22c55e; --live-soft: rgba(34, 197, 94, 0.14);
-      --amber: #f59e0b; --amber-soft: rgba(245, 158, 11, 0.14);
-      --danger: #f87171; --danger-soft: rgba(248, 113, 113, 0.14);
-      --pill-active-bg: #1c2028; --pill-active-border: #f3f4f6;
-      --pill-idle-bg: #171a20; --pill-idle-border: #2a2f3a;
-      --edge: #3d4452; --edge-active: #e5e7eb; --packet: #f3f4f6;
-      --bar-bg: #e5e7eb; --bar-text: #111317; --bar-future: #262a33;
-      --tooltip-bg: #1a1e25; --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      --bg: var(--orca-background, #171815); --surface: #20221e; --surface-2: #272a25; --hover: #252822;
+      --border: #31342e; --border-strong: #444840; --text: var(--orca-foreground, #f5f5f1); --text-2: #d8d9d2;
+      --muted: #a3a59c; --dim: #74766d; --chip-bg: #2b2e28;
+      --accent-soft: #1e2b3d; --accent-ink: #93c5fd; --live: #4ade80; --live-soft: rgba(74, 222, 128, 0.12);
+      --amber: #fbbf24; --amber-soft: rgba(251, 191, 36, 0.12);
+      --danger: #f87171; --danger-soft: rgba(248, 113, 113, 0.12);
+      --pill-active-bg: #262922; --pill-active-border: #f5f5f1;
+      --pill-idle-bg: #1d1f1b; --pill-idle-border: #34372f;
+      --edge: #4a4e45; --edge-active: #f5f5f1; --packet: #f5f5f1;
+      --bar-bg: #f5f5f1; --bar-text: #171815; --bar-future: #31342e;
+      --tooltip-bg: #242721; --shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
     }
     * { box-sizing: border-box; font-family: var(--sans); }
     html, body {
@@ -108,18 +108,31 @@
     .settings-title-wrap { display: flex; flex-direction: column; gap: 4px; }
     .settings-switch-row { width: 100%; justify-content: space-between; padding: 3px 0; background: transparent; border: 0; text-align: left; }
     .settings-menu .dropdown-menu { top: auto; bottom: 100%; margin-top: 0; margin-bottom: 4px; z-index: 105; }
+    .settings-advanced { margin-top: 2px; }
+    .settings-advanced summary {
+      cursor: pointer; list-style: none; font-size: 12px; font-weight: 500; color: var(--muted);
+      padding: 4px 0; display: flex; align-items: center; justify-content: space-between;
+    }
+    .settings-advanced summary::-webkit-details-marker { display: none; }
+    .settings-advanced summary::after { content: "▸"; color: var(--dim); font-size: 11px; }
+    .settings-advanced[open] summary::after { content: "▾"; }
+    .settings-advanced summary:hover { color: var(--text); }
+    .settings-advanced-body { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 
-    .tab-bar { display: flex; align-items: center; gap: 14px; padding: 0 12px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+    .tab-bar { display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
     .tab-bar::-webkit-scrollbar { display: none; }
     .tab {
-      position: relative; background: transparent; border: 0; padding: 7px 0 9px;
+      position: relative; background: transparent; border: 0; padding: 8px 0 10px;
       font-size: 13px; font-weight: 500; color: var(--muted); cursor: pointer;
       display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+      transition: color 0.12s ease;
     }
     .tab:hover { color: var(--text); }
     .tab.active { color: var(--text); font-weight: 600; }
     .tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--text); border-radius: 1px; }
-    .tab-count { font-size: 12px; color: var(--dim); font-weight: 400; font-variant-numeric: tabular-nums; }
+    .tab-count { font-size: 11.5px; color: var(--dim); font-weight: 400; font-variant-numeric: tabular-nums; }
+    .tab[data-tab="timeline"], .tab[data-tab="activity"] { display: none; }
+    #relaunchLastBtn { display: none; }
 
     main { flex: 1; position: relative; overflow: hidden; min-width: 0; max-width: 100%; }
     .view { position: absolute; inset: 0; display: none; flex-direction: column; background: var(--bg); min-width: 0; max-width: 100%; overflow-x: hidden; }
@@ -168,18 +181,25 @@
     .dropdown-opt.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
 
     .live-ticker {
-      margin: 2px 16px 0; padding: 5px 10px; border-radius: 7px;
+      margin: 8px 16px 0; padding: 6px 10px; border-radius: 8px;
       background: var(--surface); border: 1px solid var(--border);
       display: flex; align-items: center; justify-content: space-between; gap: 10px;
-      font-size: 12px; color: var(--text-2); cursor: pointer;
+      font-size: 12px; color: var(--muted);
     }
-    .live-ticker:hover { border-color: var(--border-strong); }
     .ticker-left { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; }
     .pulse-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--live); flex-shrink: 0; animation: pulse 1.5s infinite; }
     @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+    @media (prefers-reduced-motion: reduce) { .pulse-dot { animation: none; } }
     .ticker-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
     #graph-wrap { flex: 1; position: relative; min-height: 180px; overflow: hidden; }
+    .graph-empty {
+      position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+      text-align: center; color: var(--muted); padding: 24px; pointer-events: none;
+    }
+    .graph-empty strong { color: var(--text-2); font-size: 13px; font-weight: 600; }
+    .graph-empty span { font-size: 12px; max-width: 280px; line-height: 1.5; }
+    .graph-empty[hidden] { display: none; }
     canvas { display: block; width: 100%; height: 100%; cursor: grab; }
     canvas:active { cursor: grabbing; }
 
@@ -216,9 +236,12 @@
     .search-box:focus-within { border-color: var(--border-strong); background: var(--bg); }
     .search-box input { border: 0; background: transparent; color: var(--text); outline: none; width: 100%; font-size: 12.5px; }
     .feed { flex: 1; overflow-y: auto; padding: 2px 16px 16px; }
-    .post-row { display: flex; gap: 11px; padding: 10px 6px; border-radius: 8px; cursor: pointer; }
+    .post-row { display: flex; gap: 11px; padding: 9px 4px; border-radius: 8px; cursor: pointer; }
+    .post-row + .post-row { border-top: 1px solid var(--border); }
     .post-row:hover { background: var(--hover); }
     .post-row.selected { background: var(--accent-soft); }
+    .feed-empty { margin: 36px auto; max-width: 330px; text-align: center; color: var(--muted); font-size: 12.5px; line-height: 1.55; padding: 20px; }
+    .feed-empty strong { display: block; color: var(--text-2); font-weight: 600; margin-bottom: 4px; }
 
     .avatar { width: 28px; height: 28px; border-radius: 7px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; color: #fff; }
     .avatar svg { width: 15px; height: 15px; }
@@ -307,7 +330,9 @@
     .mention-opt-meta { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     .members-scroll { flex: 1; overflow-y: auto; padding: 4px 16px 16px; }
-    .member-item { display: flex; gap: 11px; padding: 10px 6px; border-radius: 8px; align-items: flex-start; }
+    .group-label { padding: 8px 4px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--dim); }
+    .member-item { display: flex; gap: 11px; padding: 10px 4px; border-radius: 8px; align-items: flex-start; }
+    .member-item + .member-item { border-top: 1px solid var(--border); }
     .member-item:hover { background: var(--hover); }
     .member-item.retired { opacity: 0.65; }
     .member-top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
@@ -402,9 +427,17 @@
     .launch-details[open] summary { padding-bottom: 6px; border-bottom: 1px solid var(--border); }
     .field-note { font-size: 11px; color: var(--muted); line-height: 1.4; margin-top: 3px; word-break: break-word; }
     .presets-panel {
-      margin-bottom: 10px; padding: 10px; border: 1px solid var(--border);
-      border-radius: 9px; background: var(--surface); display: flex; flex-direction: column; gap: 8px;
+      margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--border);
+      border-radius: 10px; background: var(--surface); display: flex; flex-direction: column; gap: 8px;
     }
+    .team-fold > summary {
+      cursor: pointer; list-style: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      font-size: 12px; font-weight: 600; color: var(--text-2);
+    }
+    .team-fold > summary::-webkit-details-marker { display: none; }
+    .team-fold > summary::after { content: "▸"; color: var(--dim); font-size: 11px; margin-left: auto; }
+    .team-fold[open] > summary::after { content: "▾"; }
+    .team-fold-body { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
     .presets-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
     .presets-panel-title { font-size: 11.5px; font-weight: 600; color: var(--text); display: inline-flex; align-items: center; gap: 6px; }
     .presets-quick-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
@@ -804,40 +837,45 @@
     </div>
 
     <div class="settings-section">
-      <div id="settingsMapSectionTitle" class="settings-section-title">Map Controls</div>
-      <button type="button" class="switch-label settings-switch-row" id="replayBarToggleBtn" role="switch" aria-checked="false">
-        <span id="replayBarToggleLabel">Show Replay Bar</span>
-        <span class="switch"></span>
-      </button>
+      <div id="settingsMapSectionTitle" class="settings-section-title">Map</div>
       <label class="switch-label settings-switch-row" id="hideInactiveToggle">
-        <span id="hideInactiveLabel">Hide inactive</span>
+        <span id="hideInactiveLabel">Hide idle AIs</span>
         <span class="switch"></span>
       </label>
-      <label class="switch-label settings-switch-row" id="expandAllToggle">
-        <span id="expandAllLabel">Expand @all</span>
-        <span class="switch on"></span>
-      </label>
-      <div class="settings-row">
-        <span id="settingsPacingLabel" class="settings-row-label">Replay Pacing</span>
-        <div class="inline-select">
-          <button type="button" class="select-btn" id="pacingBtn"><span id="pacingLabel">Even pacing</span> ▾</button>
-          <div class="dropdown-menu" id="pacingMenu">
-            <button type="button" class="dropdown-opt active" data-val="even">Even pacing</button>
-            <button type="button" class="dropdown-opt" data-val="realtime">Real-time gaps</button>
+      <details class="settings-advanced">
+        <summary>Replay &amp; advanced</summary>
+        <div class="settings-advanced-body">
+          <button type="button" class="switch-label settings-switch-row" id="replayBarToggleBtn" role="switch" aria-checked="false">
+            <span id="replayBarToggleLabel">Show Replay Bar</span>
+            <span class="switch"></span>
+          </button>
+          <label class="switch-label settings-switch-row" id="expandAllToggle">
+            <span id="expandAllLabel">Show group broadcasts</span>
+            <span class="switch on"></span>
+          </label>
+          <div class="settings-row">
+            <span id="settingsPacingLabel" class="settings-row-label">Step Pacing</span>
+            <div class="inline-select">
+              <button type="button" class="select-btn" id="pacingBtn"><span id="pacingLabel">Even pacing</span> ▾</button>
+              <div class="dropdown-menu" id="pacingMenu">
+                <button type="button" class="dropdown-opt active" data-val="even">Even pacing</button>
+                <button type="button" class="dropdown-opt" data-val="realtime">Real-time gaps</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-row">
+            <span id="settingsSpeedLabel" class="settings-row-label">Playback Speed</span>
+            <div class="inline-select">
+              <button type="button" class="select-btn" id="speedBtn"><span id="speedLabel">1×</span> ▾</button>
+              <div class="dropdown-menu" id="speedMenu">
+                <button type="button" class="dropdown-opt active" data-val="1">1×</button>
+                <button type="button" class="dropdown-opt" data-val="2">2×</button>
+                <button type="button" class="dropdown-opt" data-val="4">4×</button>
+              </div>
+            </div>
           </div>
         </div>
-      </div>
-      <div class="settings-row">
-        <span id="settingsSpeedLabel" class="settings-row-label">Replay Speed</span>
-        <div class="inline-select">
-          <button type="button" class="select-btn" id="speedBtn"><span id="speedLabel">1×</span> ▾</button>
-          <div class="dropdown-menu" id="speedMenu">
-            <button type="button" class="dropdown-opt active" data-val="1">1×</button>
-            <button type="button" class="dropdown-opt" data-val="2">2×</button>
-            <button type="button" class="dropdown-opt" data-val="4">4×</button>
-          </div>
-        </div>
-      </div>
+      </details>
     </div>
   </div>
 
@@ -909,13 +947,14 @@
         </div>
       </div>
 
-      <div id="graphTicker" class="live-ticker" title="Open Activity tab">
+      <div id="graphTicker" class="live-ticker">
         <div class="ticker-left">
           <span class="pulse-dot"></span>
           <span id="tickerText" class="ticker-text">Loading live tool stream…</span>
         </div>
-        <span id="graphTickerAction" style="font-size:11.5px; color:var(--muted); flex-shrink:0;">Activity →</span>
+        <span id="graphTickerAction" style="display:none;"></span>
       </div>
+      <div id="graphEmpty" class="graph-empty" hidden></div>
 
       <div id="graph-wrap">
         <canvas id="c"></canvas>
@@ -1243,7 +1282,8 @@ const activities = [
 
 let cursor = posts.length, isLive = true, isPlaying = false, pacing = 'even', speed = 1;
 let showReplayBar = false, replayBarPinned = false;
-let hideInactive = false, expandAll = true, filterMember = '', retiredExpanded = true, actOnlyRunning = false, selectedIcon = 'bot';
+let hideInactive = false, expandAll = true, filterMember = '', retiredExpanded = false, actOnlyRunning = false, selectedIcon = 'bot';
+let presetsExpanded = false;
 let worktreeFiles = {};
 let fileCollisions = [];
 let latestOrcaWorktrees = [];
@@ -1971,7 +2011,7 @@ function renderActivity() {
     tickerText.innerHTML = `<strong>${escHtml(top.agentId)}</strong> · <span class="mono" style="font-size:11px;">${escHtml(toolPart + top.cmd)}</span> · ${fmtDur(elapsed)}`;
     ticker.querySelector('.pulse-dot').style.background = 'var(--live)';
   } else {
-    tickerText.textContent = tUi('All AI helpers are ready · Click to see what they are doing', 'All swarm agents standing by · Click to inspect tool stream');
+    tickerText.textContent = tUi('All AI helpers are ready', 'All agents standing by');
     ticker.querySelector('.pulse-dot').style.background = 'var(--dim)';
   }
   document.getElementById('actCount').textContent = running.length || activities.length;
@@ -2059,6 +2099,8 @@ function syncUI() {
   updateLiveBadge();
   const glLbl = document.getElementById('graphLiveLabel');
   if (glLbl) glLbl.textContent = isLive ? tUi('Now', 'Live') : tUi('Looking Back', 'Replay');
+  const spcEl = document.getElementById('selectedPostCard');
+  if (spcEl) spcEl.style.display = curPost ? 'flex' : 'none';
   if (curPost) {
     const fromName = curPost.from.replace(/^@/, '');
     const toList = curPost.to.join(' ');
@@ -2067,6 +2109,14 @@ function syncUI() {
       : `<strong>${escHtml(fromName)}</strong> <span style="color:var(--muted);">→ ${escHtml(toList)}</span>`;
     document.getElementById('spcTime').textContent = curPost.time;
     document.getElementById('spcBody').innerHTML = formatInlineChips(curPost.text);
+  }
+  const graphEmptyEl = document.getElementById('graphEmpty');
+  if (graphEmptyEl) {
+    const liveMembers = snap.visibleMembers.filter(m => m.role !== 'Orca Project' && snap.stateMap.get(m.id) !== 'retired');
+    graphEmptyEl.hidden = liveMembers.length > 0;
+    if (!liveMembers.length) {
+      graphEmptyEl.innerHTML = `<strong>${escHtml(tUi('Nothing running in this project', 'No active agents or terminals'))}</strong><span>${escHtml(tUi('Start a preset from Team, or switch to another project above.', 'Launch a preset from the Team tab or pick another project above.'))}</span>`;
+    }
   }
   renderBoard(); renderMembers(); renderTimeline(); renderActivity(); renderFiles();
 }
@@ -2081,6 +2131,16 @@ function renderBoard() {
   });
   const feed = document.getElementById('feed');
   const btnLbl = tUi('Message / Pass', 'Steer / Hand Off');
+  if (!visible.length) {
+    const emptyTitle = q || filterMember
+      ? tUi('No matching messages', 'No matching posts')
+      : tUi('No messages yet', 'No posts yet');
+    const emptyBody = q || filterMember
+      ? tUi('Try a different search or pick Everyone.', 'Clear the search or member filter.')
+      : tUi('When an AI starts work or you send a message, it will show up here.', 'Agent briefs, replies, and your posts appear here while the swarm is active.');
+    feed.innerHTML = `<div class="feed-empty"><strong>${escHtml(emptyTitle)}</strong>${escHtml(emptyBody)}</div>`;
+    return;
+  }
   feed.innerHTML = visible.map(p => {
     const sender = members.find(m => m.id === p.from);
     const routeHtml = isSimpleUi()
@@ -2167,7 +2227,11 @@ function renderMembers() {
     (m.sessionId && m.sessionId.toLowerCase().includes(q)) ||
     getMemberOutcome(m).toLowerCase().includes(q)
   );
-  const active = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired'), retired = filtered.filter(m => snap.stateMap.get(m.id) === 'retired');
+  const isPlaceRole = (m) => ['Orca Project', 'Worktree', 'Main Worktree'].includes(m.role);
+  const retired = filtered.filter(m => snap.stateMap.get(m.id) === 'retired');
+  const places = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && isPlaceRole(m));
+  const working = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && !isPlaceRole(m) && ['active', 'blocked'].includes(snap.stateMap.get(m.id)));
+  const standing = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && !isPlaceRole(m) && !['active', 'blocked'].includes(snap.stateMap.get(m.id)));
   const btnLbl = tUi('Message / Pass', 'Steer / Hand Off');
   const focusLbl = tUi('Show', 'Focus');
   const rowHtml = (m, isRet) => {
@@ -2192,7 +2256,14 @@ function renderMembers() {
   };
   const listEl = document.getElementById('membersList');
   const retHeading = tUi(`Finished ${retired.length}`, `Retired ${retired.length}`);
-  listEl.innerHTML = active.map(m => rowHtml(m, false)).join('') + (retired.length ? `<button class="section-toggle" id="retToggle">${escHtml(retHeading)} ${retiredExpanded ? '▾' : '▸'}</button>${retiredExpanded ? retired.map(m => rowHtml(m, true)).join('') : ''}` : '');
+  const placesHeading = tUi(`Workspace (${places.length})`, `Workspace (${places.length})`);
+  const workingHeading = tUi(`Working (${working.length})`, `Active (${working.length})`);
+  const standingHeading = tUi(`Ready to help (${standing.length})`, `Standing by (${standing.length})`);
+  listEl.innerHTML =
+    (places.length ? `<div class="group-label">${escHtml(placesHeading)}</div>${places.map(m => rowHtml(m, false)).join('')}` : '') +
+    (working.length ? `<div class="group-label">${escHtml(workingHeading)}</div>${working.map(m => rowHtml(m, false)).join('')}` : '') +
+    (standing.length ? `<div class="group-label">${escHtml(standingHeading)}</div>${standing.map(m => rowHtml(m, false)).join('')}` : '') +
+    (retired.length ? `<button class="section-toggle" id="retToggle">${escHtml(retHeading)} ${retiredExpanded ? '▾' : '▸'}</button>${retiredExpanded ? retired.map(m => rowHtml(m, true)).join('') : ''}` : '');
   const rt = document.getElementById('retToggle'); if (rt) rt.onclick = () => { retiredExpanded = !retiredExpanded; renderMembers(); };
   listEl.querySelectorAll('.steer-member-btn').forEach(btn => {
     btn.onclick = () => openSteerDrawerForMember(btn.dataset.member);
@@ -2390,7 +2461,7 @@ function switchTab(name) {
   const viewEl = document.getElementById(`view-${name}`);
   if (tabBtn) tabBtn.classList.add('active');
   if (viewEl) viewEl.classList.add('active');
-  if (name === 'graph') setTimeout(resizeGraph, 10);
+  if (name === 'graph') setTimeout(() => { resizeGraph(); fitGraph(); }, 10);
   if (name === 'timeline') renderTimeline();
   if (name === 'members') {
     renderSessionsSection();
@@ -2402,7 +2473,13 @@ function switchTab(name) {
   }
 }
 document.querySelectorAll('.tab').forEach(btn => { btn.onclick = () => switchTab(btn.dataset.tab); });
-document.getElementById('graphTicker').onclick = () => switchTab('activity');
+const graphTickerEl = document.getElementById('graphTicker');
+if (graphTickerEl) {
+  graphTickerEl.style.cursor = 'default';
+  graphTickerEl.removeAttribute('title');
+}
+const graphTickerActionEl = document.getElementById('graphTickerAction');
+if (graphTickerActionEl) graphTickerActionEl.style.display = 'none';
 document.getElementById('spcExpandBtn').onclick = (e) => {
   const card = document.getElementById('selectedPostCard');
   card.classList.toggle('expanded');
@@ -3025,20 +3102,29 @@ function renderPresetsPanel() {
     : `<div class="muted-note">${escHtml(tUi('Pick any starter or save your own helper in + Add AI to reuse it with one click.', 'Select a profile above or save one in + Custom Agent for one-click launch.'))}</div>`;
 
   host.innerHTML = `
-    <div class="presets-panel-head">
-      <div class="presets-panel-title">
+    <details class="team-fold"${presetsExpanded ? ' open' : ''}>
+      <summary>
         <span>${escHtml(titleTxt)}</span>
         <span class="tab-count">${saved.length}</span>
+      </summary>
+      <div class="team-fold-body">
+        <div class="presets-panel-head">
+          <span class="presets-panel-title">${escHtml(tUi('Pick a starting point', 'Launch a saved preset'))}</span>
+          <button type="button" id="teamRelaunchBtn" class="mini-btn"></button>
+        </div>
+        <div class="presets-quick-row">
+          <select id="quickPresetSelect" aria-label="${escHtml(titleTxt)}">${optionsHtml}</select>
+          <button type="button" id="quickPresetLaunchBtn" class="mini-btn accent">${escHtml(launchTxt)}</button>
+          <button type="button" id="quickPresetEditBtn" class="mini-btn">${escHtml(editTxt)}</button>
+        </div>
+        ${cardsHtml}
       </div>
-      <button type="button" id="teamRelaunchBtn" class="mini-btn"></button>
-    </div>
-    <div class="presets-quick-row">
-      <select id="quickPresetSelect" aria-label="${escHtml(titleTxt)}">${optionsHtml}</select>
-      <button type="button" id="quickPresetLaunchBtn" class="mini-btn accent">${escHtml(launchTxt)}</button>
-      <button type="button" id="quickPresetEditBtn" class="mini-btn">${escHtml(editTxt)}</button>
-    </div>
-    ${cardsHtml}
+    </details>
   `;
+  const fold = host.querySelector('details.team-fold');
+  if (fold) {
+    fold.addEventListener('toggle', () => { presetsExpanded = fold.open; });
+  }
 
   const quickSel = document.getElementById('quickPresetSelect');
   if (quickSel) {
@@ -4508,23 +4594,63 @@ async function openFileDiff(worktreePath, filePath, btnEl) {
   }
 }
 
-async function refreshFilesForActiveProject() {
+let filesRefreshInFlight = null;
+let lastFilesRefreshAt = 0;
+
+async function refreshFilesForActiveProject({ force = false } = {}) {
   if (!activeProjectId || !activeProjectId.startsWith('orca:')) return;
-  try {
-    const res = await bridgeFetch(`/api/files?project=${encodeURIComponent(activeProjectId)}`);
-    if (!res.ok) return;
-    const data = await res.json().catch(() => null);
-    if (!data || data.ok === false) return;
-    if (data.worktreeFiles && typeof data.worktreeFiles === 'object') {
-      worktreeFiles = data.worktreeFiles;
+  if (filesRefreshInFlight) return filesRefreshInFlight;
+  if (!force && Date.now() - lastFilesRefreshAt < 4000) return;
+  filesRefreshInFlight = (async () => {
+    try {
+      const projectId = activeProjectId;
+      const res = await bridgeFetch(`/api/files?project=${encodeURIComponent(projectId)}`);
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data || data.ok === false) return;
+      lastFilesRefreshAt = Date.now();
+      if (activeProjectId !== projectId) return;
+      if (data.worktreeFiles && typeof data.worktreeFiles === 'object') {
+        worktreeFiles = data.worktreeFiles;
+      }
+      if (Array.isArray(data.fileCollisions)) {
+        fileCollisions = data.fileCollisions;
+      }
+      const bucket = getActiveBucket();
+      if (bucket && bucket.id === projectId) {
+        bucket.worktreeFiles = worktreeFiles;
+        bucket.fileCollisions = fileCollisions;
+        let totalFiles = 0;
+        for (const list of Object.values(worktreeFiles)) {
+          totalFiles += Array.isArray(list) ? list.length : (Array.isArray(list?.files) ? list.files.length : 0);
+        }
+        bucket.changedFilesCount = totalFiles;
+        bucket.collisionCount = fileCollisions.length;
+        const collisionCounts = new Map();
+        for (const c of fileCollisions) {
+          for (const wt of c.worktrees || []) {
+            if (wt?.worktreeId) collisionCounts.set(wt.worktreeId, (collisionCounts.get(wt.worktreeId) || 0) + 1);
+          }
+        }
+        for (const m of bucket.members || []) {
+          if (m.role === 'Orca Project') {
+            m.changedFilesCount = totalFiles;
+            m.collisionCount = fileCollisions.length;
+          } else if (m.worktreeId && Object.prototype.hasOwnProperty.call(worktreeFiles, m.worktreeId)) {
+            m.changedFilesCount = Array.isArray(worktreeFiles[m.worktreeId]) ? worktreeFiles[m.worktreeId].length : 0;
+            m.collisionCount = collisionCounts.get(m.worktreeId) || 0;
+          }
+        }
+        rebuildProjectSelect();
+      }
+      renderFiles();
+    } catch {
+      // Non-fatal fallback to SSE state
+    } finally {
+      filesRefreshInFlight = null;
     }
-    if (Array.isArray(data.fileCollisions)) {
-      fileCollisions = data.fileCollisions;
-    }
-    renderFiles();
-  } catch {
-    // Non-fatal fallback to SSE state
-  }
+  })();
+  return filesRefreshInFlight;
 }
 
 function renderFiles() {
@@ -5096,13 +5222,25 @@ document.getElementById('handoffForm')?.addEventListener('submit', async (e) => 
   }
 });
 
+function countWorkingAgents() {
+  const bucket = getActiveBucket();
+  if (!bucket || activeProjectId === '__demo__' || activeProjectId === '__webhook__') return 0;
+  let working = 0;
+  for (const m of bucket.members || []) {
+    if (['Orca Project', 'Worktree', 'Main Worktree'].includes(m.role)) continue;
+    if (m.liveState === 'active') working += 1;
+  }
+  return working;
+}
+
 function updateLiveBadge() {
   const lt = document.getElementById('liveText');
   if (!lt) return;
   if (!isLive) {
     lt.textContent = tUi('History', 'Replay');
-  } else if (latestOrcaStatus?.available && orcaBuckets.size > 0) {
-    lt.textContent = `Live (${orcaBuckets.size})`;
+  } else if (latestOrcaStatus?.available) {
+    const working = countWorkingAgents();
+    lt.textContent = working > 0 ? `Live · ${working} working` : 'Live';
   } else {
     lt.textContent = 'Live';
   }
@@ -5186,25 +5324,33 @@ function applyBucket(bucket, resetView = true) {
   updateLiveBadge();
 }
 
+function formatProjectOptionLabel(p) {
+  const stats = [];
+  if (isSimpleUi()) {
+    if (p.agentCount) stats.push(`${p.agentCount} AI${p.agentCount === 1 ? '' : 's'}`);
+    else if (p.terminalCount) stats.push(`${p.terminalCount} live`);
+    if (p.changedFilesCount) stats.push(`${p.changedFilesCount} file${p.changedFilesCount === 1 ? '' : 's'}`);
+  } else {
+    if (p.terminalCount) stats.push(`${p.terminalCount} term`);
+    if (p.agentCount) stats.push(`${p.agentCount} agent${p.agentCount === 1 ? '' : 's'}`);
+    if (p.changedFilesCount) stats.push(`${p.changedFilesCount} file${p.changedFilesCount === 1 ? '' : 's'}`);
+  }
+  return `${p.name}${stats.length ? ` (${stats.join(' · ')})` : ''}`;
+}
+
 function rebuildProjectSelect() {
   if (!projectSelectEl) return;
-  const opts = [];
-  for (const p of orcaBuckets.values()) {
-    const stats = [];
-    if (isSimpleUi()) {
-      if (p.terminalCount) stats.push(`${p.terminalCount} open`);
-      if (p.agentCount) stats.push(`${p.agentCount} AI${p.agentCount === 1 ? '' : 's'}`);
-      if (!stats.length && p.worktreeCount) stats.push(`${p.worktreeCount} folder${p.worktreeCount === 1 ? '' : 's'}`);
-      if (p.changedFilesCount) stats.push(`${p.changedFilesCount} file${p.changedFilesCount === 1 ? '' : 's'}`);
-      opts.push(`<option value="${escHtml(p.id)}">${escHtml(p.name)}${stats.length ? ` (${escHtml(stats.join(' · '))})` : ''}</option>`);
-    } else {
-      if (p.terminalCount) stats.push(`${p.terminalCount} term`);
-      if (p.agentCount) stats.push(`${p.agentCount} agent${p.agentCount === 1 ? '' : 's'}`);
-      if (!stats.length && p.worktreeCount) stats.push(`${p.worktreeCount} wt`);
-      if (p.changedFilesCount) stats.push(`${p.changedFilesCount} files`);
-      opts.push(`<option value="${escHtml(p.id)}">${escHtml(p.name)}${stats.length ? ` (${escHtml(stats.join(' · '))})` : ''}</option>`);
-    }
-  }
+  const all = [...orcaBuckets.values()];
+  // Show projects with something live or changed; keep idle projects out of the way.
+  const active = all.filter(p =>
+    (p.activeCount || 0) > 0 ||
+    (p.terminalCount || 0) > 0 ||
+    (p.agentCount || 0) > 0 ||
+    (p.changedFilesCount || 0) > 0 ||
+    p.id === activeProjectId
+  );
+  const shown = active.length ? active : all.slice(0, 8);
+  const opts = shown.map(p => `<option value="${escHtml(p.id)}">${escHtml(formatProjectOptionLabel(p))}</option>`);
   if (webhookBucket.posts.length || webhookBucket.activities.length || webhookBucket.members.length > 1) {
     opts.push(`<option value="__webhook__">${escHtml(tUi(`Live Updates (${webhookBucket.posts.length})`, `Live Webhook / Hooks (${webhookBucket.posts.length})`))}</option>`);
   }
@@ -5559,6 +5705,7 @@ function switchProject(pid, userInitiated = false) {
   else if (pid === '__webhook__') applyBucket(webhookBucket, true);
   else if (orcaBuckets.has(pid)) applyBucket(orcaBuckets.get(pid), true);
   rebuildProjectSelect();
+  refreshFilesForActiveProject({ force: true });
   if (document.getElementById('view-members')?.classList.contains('active')) {
     loadRecentSessions();
   } else {
@@ -5656,6 +5803,9 @@ function updateActiveOrcaFields(data) {
 function handleIncomingServerEvent(data, eventName) {
   if (!data) return;
   const kind = eventName || data.type;
+  if (document.visibilityState === 'hidden' && (kind === 'snapshot' || kind === 'orca_update' || kind === 'orca_update_ping')) {
+    return;
+  }
 
   if (kind === 'snapshot') {
     lastSnapshotRefreshAt = Date.now();
@@ -5671,6 +5821,7 @@ function handleIncomingServerEvent(data, eventName) {
     if (Array.isArray(data.activities)) webhookBucket.activities = data.activities;
     if (Array.isArray(data.orcaProjects)) ingestOrcaProjects(data.orcaProjects);
     updateLiveBadge();
+    if (document.getElementById('view-files')?.classList.contains('active')) refreshFilesForActiveProject();
     return;
   }
 
@@ -5685,6 +5836,7 @@ function handleIncomingServerEvent(data, eventName) {
     updateActiveOrcaFields(data);
     if (Array.isArray(data.orcaProjects)) ingestOrcaProjects(data.orcaProjects);
     updateLiveBadge();
+    if (document.getElementById('view-files')?.classList.contains('active')) refreshFilesForActiveProject();
     return;
   }
 
@@ -5956,33 +6108,52 @@ function connectLiveStream() {
     return;
   }
 
-  try {
-    const evtSource = new EventSource('/events');
-    evtSource.onopen = () => {
-      console.log('[Swarm ADE] SSE connected to /events');
-    };
-    ['snapshot', 'orca_update', 'orca_update_ping', 'orca_status', 'post', 'member', 'activity', 'title', 'project', 'agent.status.changed', 'workspace.created', 'workspace.removed', 'workspace.changed'].forEach(evName => {
-      evtSource.addEventListener(evName, (e) => {
-        try {
-          handleIncomingServerEvent(JSON.parse(e.data), evName);
-        } catch (err) {
-          console.warn(`[Swarm ADE] SSE parse error (${evName}):`, err);
-        }
+  let evtSource = null;
+  const openEventSource = () => {
+    if (evtSource || document.visibilityState === 'hidden') return;
+    try {
+      evtSource = new EventSource('/events');
+      evtSource.onopen = () => {
+        console.log('[Swarm ADE] SSE connected to /events');
+      };
+      ['snapshot', 'orca_update', 'orca_update_ping', 'orca_status', 'post', 'member', 'activity', 'title', 'project', 'agent.status.changed', 'workspace.created', 'workspace.removed', 'workspace.changed'].forEach(evName => {
+        evtSource.addEventListener(evName, (e) => {
+          try {
+            handleIncomingServerEvent(JSON.parse(e.data), evName);
+          } catch (err) {
+            console.warn(`[Swarm ADE] SSE parse error (${evName}):`, err);
+          }
+        });
       });
-    });
-    evtSource.onmessage = (e) => {
-      try {
-        handleIncomingServerEvent(JSON.parse(e.data));
-      } catch (err) {
-        console.warn('[Swarm ADE] SSE JSON parse error:', err);
-      }
-    };
-    evtSource.onerror = () => {
-      // EventSource auto-reconnects
-    };
-  } catch (e) {
-    console.warn('[Swarm ADE] EventSource initialization failed:', e);
-  }
+      evtSource.onmessage = (e) => {
+        try {
+          handleIncomingServerEvent(JSON.parse(e.data));
+        } catch (err) {
+          console.warn('[Swarm ADE] SSE JSON parse error:', err);
+        }
+      };
+      evtSource.onerror = () => {
+        // EventSource auto-reconnects
+      };
+    } catch (e) {
+      console.warn('[Swarm ADE] EventSource initialization failed:', e);
+    }
+  };
+  const closeEventSource = () => {
+    if (!evtSource) return;
+    try { evtSource.close(); } catch {}
+    evtSource = null;
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      closeEventSource();
+    } else {
+      openEventSource();
+      refreshSnapshotNow();
+    }
+  });
+  window.addEventListener('beforeunload', closeEventSource);
+  openEventSource();
 }
 
 connectLiveStream();
@@ -6025,7 +6196,7 @@ function applyUiLanguageMode(nextMode) {
   setText('settingsWorkspaceSectionTitle', 'Workspace', 'Workspace');
   setText('settingsFollowLabel', 'Auto-Follow', 'Auto-Follow');
   setText('settingsTitleLabel', 'Team Name', 'Swarm Title');
-  setText('settingsMapSectionTitle', 'Map Controls', 'Map Controls');
+  setText('settingsMapSectionTitle', 'Map', 'Map');
   setText('replayBarToggleLabel', 'Show Replay Bar', 'Show Replay Bar');
   setText('settingsPacingLabel', 'Step Pacing', 'Replay Pacing');
   setText('settingsSpeedLabel', 'Playback Speed', 'Replay Speed');
