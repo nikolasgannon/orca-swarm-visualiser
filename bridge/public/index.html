@@ -845,10 +845,6 @@
       <details class="settings-advanced">
         <summary>Replay &amp; advanced</summary>
         <div class="settings-advanced-body">
-          <button type="button" class="switch-label settings-switch-row" id="replayBarToggleBtn" role="switch" aria-checked="false">
-            <span id="replayBarToggleLabel">Show Replay Bar</span>
-            <span class="switch"></span>
-          </button>
           <label class="switch-label settings-switch-row" id="expandAllToggle">
             <span id="expandAllLabel">Show group broadcasts</span>
             <span class="switch on"></span>
@@ -935,7 +931,7 @@
 
     <!-- GRAPH -->
     <section id="view-graph" class="view active">
-      <div id="replayControls" class="replay-controls">
+      <div id="replayControls" class="replay-controls visible">
         <div class="transport-row">
           <button class="t-btn" id="stepFirst" title="First post">|◀</button>
           <button class="t-btn" id="stepBack" title="Previous">◀</button>
@@ -2067,24 +2063,21 @@ function updateStepMeta(curPost) {
 
 function syncReplayControlsVisibility() {
   const rc = document.getElementById('replayControls');
-  const toggleBtn = document.getElementById('replayBarToggleBtn');
-  const shouldShow = showReplayBar || !isLive;
+  // Keep the reverse timeline available even while live.
+  const shouldShow = true;
   if (rc) {
     const wasVisible = rc.classList.contains('visible');
     rc.classList.toggle('visible', shouldShow);
     if (wasVisible !== shouldShow) setTimeout(resizeGraph, 10);
   }
-  if (toggleBtn) {
-    toggleBtn.setAttribute('aria-checked', String(shouldShow));
-    toggleBtn.querySelector('.switch')?.classList.toggle('on', shouldShow);
-  }
   const sb = document.getElementById('settingsBtn');
   if (sb) {
-    sb.classList.toggle('has-badge', Boolean(replayBarPinned || !followActiveOrca));
+    sb.classList.toggle('has-badge', Boolean(!followActiveOrca));
   }
 }
 
 function syncUI() {
+  if (isLive) cursor = Math.max(1, posts.length);
   layoutNodes(true);
   const snap = computeSnapshot(cursor);
   document.getElementById('boardCount').textContent = posts.length;
@@ -2098,7 +2091,7 @@ function syncUI() {
   document.getElementById('graphLiveBtn').classList.toggle('replay', !isLive);
   updateLiveBadge();
   const glLbl = document.getElementById('graphLiveLabel');
-  if (glLbl) glLbl.textContent = isLive ? tUi('Now', 'Live') : tUi('Looking Back', 'Replay');
+  if (glLbl) glLbl.textContent = isLive ? 'Live' : tUi('History', 'Replay');
   const spcEl = document.getElementById('selectedPostCard');
   if (spcEl) spcEl.style.display = curPost ? 'flex' : 'none';
   if (curPost) {
@@ -2604,14 +2597,25 @@ window.addEventListener('click', (e) => {
 wireMenu('pacingBtn', 'pacingMenu', (val, lbl) => { pacing = val; document.getElementById('pacingLabel').textContent = lbl; });
 wireMenu('speedBtn', 'speedMenu', (val, lbl) => { speed = Number(val); document.getElementById('speedLabel').textContent = lbl; });
 
-document.getElementById('scrubber').oninput = (e) => { isLive = false; showReplayBar = true; cursor = Number(e.target.value); syncUI(); };
-document.getElementById('stepFirst').onclick = () => { isLive = false; showReplayBar = true; cursor = 1; syncUI(); };
-document.getElementById('stepBack').onclick = () => { isLive = false; showReplayBar = true; cursor = Math.max(1, cursor - 1); syncUI(); };
-document.getElementById('stepFwd').onclick = () => { isLive = false; showReplayBar = true; cursor = Math.min(posts.length, cursor + 1); syncUI(); };
+function setUserCursor(value) {
+  const maxCursor = Math.max(1, posts.length);
+  const next = Math.min(maxCursor, Math.max(1, Number(value) || 1));
+  cursor = next;
+  isLive = cursor >= maxCursor;
+  isPlaying = false;
+  if (playTimer) clearTimeout(playTimer);
+  const playBtn = document.getElementById('playBtn');
+  if (playBtn) playBtn.textContent = '▶';
+  syncUI();
+}
+document.getElementById('scrubber').oninput = (e) => setUserCursor(e.target.value);
+document.getElementById('stepFirst').onclick = () => { isLive = false; showReplayBar = true; setUserCursor(1); };
+document.getElementById('stepBack').onclick = () => { isLive = false; showReplayBar = true; setUserCursor(Math.max(1, cursor - 1)); };
+document.getElementById('stepFwd').onclick = () => setUserCursor(Math.min(posts.length, cursor + 1));
 const goLive = () => {
   isLive = true;
   isPlaying = false;
-  showReplayBar = replayBarPinned;
+  showReplayBar = true;
   cursor = posts.length;
   document.getElementById('playBtn').textContent = '▶';
   syncUI();
@@ -5308,9 +5312,17 @@ function applyBucket(bucket, resetView = true) {
     nodePos.clear();
     packets.length = 0;
   }
-  cursor = Math.max(1, posts.length);
-  isLive = true;
-  showReplayBar = replayBarPinned;
+  const wasLive = isLive;
+  const prevCursor = cursor;
+  if (resetView || wasLive) {
+    cursor = Math.max(1, posts.length);
+    isLive = true;
+  } else {
+    // User is scrubbing through history while live updates keep arriving.
+    cursor = Math.min(Math.max(1, prevCursor), Math.max(1, posts.length));
+    isLive = false;
+  }
+  showReplayBar = true;
   if (swarmTitleEl && bucket.id.startsWith('orca:')) {
     swarmTitleEl.textContent = `Orca · ${bucket.name}`;
   } else if (swarmTitleEl && bucket.id === '__demo__') {
