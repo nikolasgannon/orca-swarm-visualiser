@@ -32,6 +32,7 @@ const MAX_SSE_CLIENTS = 64;
 const SSE_KEEPALIVE_INTERVAL_MS = 20000;
 const SNAPSHOT_COMPACT_BYTE_THRESHOLD = 800 * 1024;
 const SNAPSHOT_HARD_BYTE_LIMIT = 920 * 1024;
+const FILES_RESPONSE_BYTE_LIMIT = 880 * 1024;
 const POLL_ACTIVE_INTERVAL_MS = 1500;
 const POLL_IDLE_INTERVAL_MS = 15000;
 const POLL_EVENT_DEBOUNCE_MS = 200;
@@ -3164,8 +3165,8 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
   return built;
 }
 
-async function refreshProjectGitFiles(proj) {
-  const empty = { worktreeFiles: {}, fileCollisions: [], totalFiles: 0, collisionCount: 0, memberCounts: {} };
+async function refreshProjectGitFiles(proj, { maxFiles = Infinity } = {}) {
+  const empty = { worktreeFiles: {}, fileCollisions: [], totalFiles: 0, collisionCount: 0, memberCounts: {}, truncated: false };
   if (!proj || !proj.rawId) return empty;
   const wtListById = new Map();
   for (const w of worktrees) {
@@ -3195,7 +3196,12 @@ async function refreshProjectGitFiles(proj) {
   await Promise.all(matching.map(async m => {
     filesByWt.set(m.wtId, await scanWorktreeGitFiles(m.path, m.workspaceKind));
   }));
-  const entries = matching.map(m => ({ wtId: m.wtId, branch: m.branch || 'worktree', files: filesByWt.get(m.wtId) || [] }));
+  let truncated = false;
+  const entries = matching.map(m => {
+    const files = filesByWt.get(m.wtId) || [];
+    if (files.length > maxFiles) truncated = true;
+    return { wtId: m.wtId, branch: m.branch || 'worktree', files: files.slice(0, maxFiles) };
+  });
   const agg = aggregateWorktreeFiles(entries);
   const memberCounts = {};
   for (const [wtId, files] of Object.entries(agg.worktreeFiles)) {
@@ -3209,7 +3215,23 @@ async function refreshProjectGitFiles(proj) {
     fileCollisions: agg.fileCollisions,
     totalFiles: agg.totalFiles,
     collisionCount: agg.fileCollisions.length,
-    memberCounts
+    memberCounts,
+    truncated
+  };
+}
+
+function buildFilesPayload(proj, files) {
+  return {
+    ok: true,
+    projectId: proj ? proj.id : null,
+    worktreeFiles: files ? files.worktreeFiles : {},
+    fileCollisions: files ? files.fileCollisions : [],
+    counts: files ? {
+      totalFiles: files.totalFiles,
+      totalCollisions: files.collisionCount,
+      worktrees: files.memberCounts
+    } : { totalFiles: 0, totalCollisions: 0, worktrees: {} },
+    ...(files?.truncated ? { truncated: true } : {})
   };
 }
 
@@ -3857,18 +3879,20 @@ async function handleRequest(req, res, { onShutdown } = {}) {
     } else {
       proj = orcaProjects[0] || null;
     }
-    const files = proj ? await refreshProjectGitFiles(proj) : null;
-    sendJson(res, 200, {
-      ok: true,
-      projectId: proj ? proj.id : null,
-      worktreeFiles: files ? files.worktreeFiles : {},
-      fileCollisions: files ? files.fileCollisions : [],
-      counts: files ? {
-        totalFiles: files.totalFiles,
-        totalCollisions: files.collisionCount,
-        worktrees: files.memberCounts
-      } : { totalFiles: 0, totalCollisions: 0, worktrees: {} }
-    });
+    let files = proj ? await refreshProjectGitFiles(proj) : null;
+    let payload = buildFilesPayload(proj, files);
+    let json = JSON.stringify(payload);
+    if (Buffer.byteLength(json, 'utf8') > FILES_RESPONSE_BYTE_LIMIT && proj) {
+      for (const maxFiles of [150, 60, 25, 10, 0]) {
+        files = await refreshProjectGitFiles(proj, { maxFiles });
+        payload = buildFilesPayload(proj, files);
+        json = JSON.stringify(payload);
+        if (Buffer.byteLength(json, 'utf8') <= FILES_RESPONSE_BYTE_LIMIT) break;
+      }
+      payload.truncated = true;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(payload));
     return;
   }
 
