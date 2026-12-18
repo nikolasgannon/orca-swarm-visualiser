@@ -131,8 +131,6 @@
     .tab.active { color: var(--text); font-weight: 600; }
     .tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--text); border-radius: 1px; }
     .tab-count { font-size: 11.5px; color: var(--dim); font-weight: 400; font-variant-numeric: tabular-nums; }
-    .tab[data-tab="timeline"], .tab[data-tab="activity"] { display: none; }
-    #relaunchLastBtn { display: none; }
 
     main { flex: 1; position: relative; overflow: hidden; min-width: 0; max-width: 100%; }
     .view { position: absolute; inset: 0; display: none; flex-direction: column; background: var(--bg); min-width: 0; max-width: 100%; overflow-x: hidden; }
@@ -838,6 +836,10 @@
 
     <div class="settings-section">
       <div id="settingsMapSectionTitle" class="settings-section-title">Map</div>
+      <button type="button" class="switch-label settings-switch-row" id="replayBarToggleBtn" role="switch" aria-checked="true">
+        <span id="replayBarToggleLabel">Show Replay Bar</span>
+        <span class="switch on"></span>
+      </button>
       <label class="switch-label settings-switch-row" id="hideInactiveToggle">
         <span id="hideInactiveLabel">Hide idle AIs</span>
         <span class="switch"></span>
@@ -879,8 +881,6 @@
     <button class="tab" data-tab="board" data-view="board"><span class="tab-label">Board</span> <span id="boardCount" class="tab-count">0</span></button>
     <button class="tab" data-tab="members" data-view="members"><span class="tab-label">Members</span> <span id="membersCount" class="tab-count">0</span></button>
     <button class="tab active" data-tab="graph" data-view="graph"><span class="tab-label">Graph</span></button>
-    <button class="tab" data-tab="timeline" data-view="timeline"><span class="tab-label">Timeline</span></button>
-    <button class="tab" data-tab="activity" data-view="activity"><span class="tab-label">Activity</span> <span id="actCount" class="tab-count">0</span></button>
     <button class="tab" data-tab="files" data-view="files"><span class="tab-label">Files</span> <span id="filesCount" class="tab-count">0</span><span id="filesCollisionBadge" class="tab-warn-badge" style="display:none;" title="Cross-worktree file collisions">0</span></button>
   </div>
 
@@ -997,27 +997,6 @@
         </div>
         <div id="graphDispatchStatus" class="composer-status" aria-live="polite"></div>
       </div>
-    </section>
-
-    <!-- TIMELINE -->
-    <section id="view-timeline" class="view">
-      <div class="timeline-header">
-        <span id="timelineHeaderText">Parallel work spans &amp; @mention handoffs · Click any bar or dot to scrub replay</span>
-        <span id="tlStepText" style="font-family:var(--mono); font-size:11px;"></span>
-      </div>
-      <div id="timelineScroll" class="timeline-scroll"></div>
-    </section>
-
-    <!-- ACTIVITY -->
-    <section id="view-activity" class="view">
-      <div class="act-toolbar">
-        <div style="display:flex; gap:6px; align-items:center;">
-          <button id="actFilterBtn" class="ghost-btn">Showing: All Events</button>
-          <button id="simToolBtn" class="ghost-btn">+ Simulate Live Tool</button>
-        </div>
-        <span id="actSummary" style="font-size:12px; color:var(--muted);"></span>
-      </div>
-      <div id="actScroll" class="act-scroll"></div>
     </section>
 
     <!-- FILES -->
@@ -1277,11 +1256,12 @@ const activities = [
 ];
 
 let cursor = posts.length, isLive = true, isPlaying = false, pacing = 'even', speed = 1;
-let showReplayBar = false, replayBarPinned = false;
-let hideInactive = false, expandAll = true, filterMember = '', retiredExpanded = false, actOnlyRunning = false, selectedIcon = 'bot';
+let showReplayBar = true, replayBarPinned = true;
+let hideInactive = false, expandAll = true, filterMember = '', retiredExpanded = false, selectedIcon = 'bot';
 let presetsExpanded = false;
 let worktreeFiles = {};
 let fileCollisions = [];
+const projectFilesCache = new Map();
 let latestOrcaWorktrees = [];
 let latestOrcaTerminals = [];
 let filesFilterMode = 'all';
@@ -1295,6 +1275,15 @@ const UI_MODE_STORAGE_KEY = 'swarm-ui-mode';
 let uiMode = localStorage.getItem(UI_MODE_STORAGE_KEY) === 'dev' ? 'dev' : 'simple';
 function isSimpleUi() { return uiMode === 'simple'; }
 function tUi(simpleStr, devStr) { return uiMode === 'simple' ? simpleStr : devStr; }
+
+const PLACE_ROLES = ['Orca Project', 'Worktree', 'Main Worktree'];
+const WORKING_STATES = ['active', 'blocked'];
+function isPlaceRole(m) { return Boolean(m && PLACE_ROLES.includes(m.role)); }
+function isWorkingState(state) { return WORKING_STATES.includes(state); }
+function memberState(m, snap = null) {
+  const current = snap || computeSnapshot(cursor);
+  return current.stateMap.get(m?.id) || m?.liveState || 'waiting';
+}
 
 const isOrcaPanel = typeof window.orca?.plugin?.request === 'function' &&
   window.location.protocol !== 'http:' &&
@@ -1601,28 +1590,6 @@ function computeSnapshot(limit) {
   return { visibleMembers, stateMap, lastPostMap, sentCount, recvCount, edgeMap, noMentionSet, activePost };
 }
 
-function computeTimelineSegments() {
-  const maxSec = Math.max(60, ...posts.map(p => p.sec));
-  const openSince = new Map(), segments = new Map(members.map(m => [m.id, []])), handoffs = [];
-  for (const p of posts) {
-    const start = openSince.get(p.from);
-    if (start !== undefined && p.sec > start.sec) {
-      segments.get(p.from)?.push({ fromSec: start.sec, toSec: p.sec, wakePost: start.post, endPost: p, isStall: p.text.startsWith('[stall]') });
-      openSince.delete(p.from);
-    } else {
-      segments.get(p.from)?.push({ fromSec: p.sec, toSec: Math.min(maxSec, p.sec + Math.max(12, maxSec * 0.025)), wakePost: p, endPost: p, isDispatch: true, isStall: p.text.startsWith('[stall]') });
-    }
-    for (const t of resolveTargets(p.to, p.from).direct) {
-      if (!openSince.has(t)) openSince.set(t, { sec: p.sec, post: p });
-      handoffs.push({ from: p.from, to: t, sec: p.sec, post: p });
-    }
-  }
-  for (const [id, start] of openSince.entries()) {
-    if (maxSec > start.sec) segments.get(id)?.push({ fromSec: start.sec, toSec: maxSec, wakePost: start.post, endPost: null, open: true });
-  }
-  return { maxSec, segments, handoffs };
-}
-
 const tooltip = document.getElementById('tooltip');
 function showTooltip(cx, cy, title, body) {
   tooltip.innerHTML = `<div class="tt-title">${escHtml(title)}</div><div>${escHtml(body)}</div>`;
@@ -1649,7 +1616,7 @@ function getMemberFileStats(m) {
 }
 
 function describeNodePlainEnglish(m, snap) {
-  const st = snap.stateMap.get(m.id), last = snap.lastPostMap.get(m.id);
+  const st = memberState(m, snap), last = snap.lastPostMap.get(m.id);
   const sent = snap.sentCount.get(m.id) || 0, recv = snap.recvCount.get(m.id) || 0;
   const statusLine = st === 'active'
     ? tUi('is working right now', 'is actively working right now')
@@ -1727,7 +1694,7 @@ function resizeGraph() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   layoutNodes(false);
 }
-window.addEventListener('resize', () => { resizeGraph(); renderTimeline(); updateStepMeta(computeSnapshot(cursor).activePost); });
+window.addEventListener('resize', () => { resizeGraph(); updateStepMeta(computeSnapshot(cursor).activePost); });
 
 function layoutNodes(preserve = true) {
   if (!W || !H) return;
@@ -1949,93 +1916,24 @@ document.getElementById('zoomOutBtn').onclick = () => setZoom(cam.zoom / 1.18);
 document.getElementById('zoomResetBtn').onclick = () => { cam.x = 0; cam.y = 0; setZoom(1); };
 document.getElementById('zoomFitBtn').onclick = fitGraph;
 
-// --- Timeline & Activity ---
-function renderTimeline() {
-  const { maxSec, segments, handoffs } = computeTimelineSegments();
-  const curSec = posts[cursor - 1]?.sec ?? maxSec;
-  const playheadPct = Math.min(100, (curSec / maxSec) * 100);
-  const offset = posts[cursor - 1]?.offset || '+0s';
-  document.getElementById('tlStepText').textContent = isSimpleUi()
-    ? `At message #${cursor} (${offset})`
-    : `Playhead: #${cursor} (${offset})`;
-
-  const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => ({ pct: f * 100, label: `+${fmtDur(f * maxSec)}` }));
-  const rowH = 40, laneIndex = new Map(members.map((m, i) => [m.id, i]));
-  const svgLines = handoffs.map(h => {
-    const y1 = (laneIndex.get(h.from) ?? 0) * rowH + rowH / 2, y2 = (laneIndex.get(h.to) ?? 0) * rowH + rowH / 2;
-    const xPct = (h.sec / maxSec) * 100;
-    return `<line x1="${xPct}%" y1="${y1}" x2="${xPct}%" y2="${y2}" stroke="${h.post.num > cursor ? 'var(--border)' : 'var(--muted)'}" stroke-width="1" stroke-dasharray="2,2" />`;
-  }).join('');
-
-  const lanesHtml = members.map(m => {
-    const segs = segments.get(m.id) || [];
-    const barsHtml = segs.map((s, idx) => {
-      const left = (s.fromSec / maxSec) * 100, width = Math.max(1.2, ((s.toSec - s.fromSec) / maxSec) * 100);
-      return `<div class="tl-bar${s.wakePost.num > cursor ? ' future' : ''}${s.isStall ? ' stall' : ''}" style="left:${left}%; width:${width}%;" data-member="${m.id}" data-idx="${idx}" data-post="${s.endPost ? s.endPost.num : s.wakePost.num}">${width > 10 ? fmtDur(s.toSec - s.fromSec) : ''}</div>`;
-    }).join('');
-    const postDots = posts.filter(p => p.from === m.id).map(p => `<div class="tl-dot ${p.num > cursor ? 'future' : ''}" style="left:${(p.sec / maxSec) * 100}%;" data-jump="${p.num}"></div>`).join('');
-    return `<div class="tl-lane"><div class="tl-label">${avatarHtml(m, true)}<span>${m.id}</span></div><div class="tl-track"><div class="tl-baseline"></div>${barsHtml}${postDots}</div></div>`;
-  }).join('');
-
-  const container = document.getElementById('timelineScroll');
-  container.innerHTML = `<div class="tl-axis">${ticks.map(t => `<span class="tl-tick" style="left:${t.pct}%;">${t.label}</span>`).join('')}</div><div class="tl-body"><svg class="tl-svg" width="100%" height="${members.length * rowH}">${svgLines}</svg><div class="tl-playhead" style="left:calc(var(--tl-label-w) + (100% - var(--tl-label-w)) * ${playheadPct / 100});"></div>${lanesHtml}</div>`;
-
-  container.querySelectorAll('.tl-bar').forEach(bar => {
-    const mId = bar.dataset.member, seg = (segments.get(mId) || [])[Number(bar.dataset.idx)];
-    bar.addEventListener('mousemove', (e) => {
-      if (!seg) return;
-      const dur = fmtDur(seg.toSec - seg.fromSec);
-      const body = seg.isDispatch
-        ? `${mId} ${tUi('sent message', 'posted')} #${seg.wakePost.num} (${seg.wakePost.time}): "${seg.wakePost.text.slice(0, 95)}…"`
-        : `${mId} worked for ${dur} after #${seg.wakePost.num} from ${seg.wakePost.from}${seg.endPost ? `, then replied in #${seg.endPost.num}` : tUi(' (still working)', ' (still active)')}.`;
-      showTooltip(e.clientX, e.clientY, `${mId} · ${dur}`, body);
-    });
-    bar.addEventListener('mouseleave', hideTooltip);
-    bar.addEventListener('click', () => { isLive = false; cursor = Number(bar.dataset.post); syncUI(); });
-  });
-  container.querySelectorAll('.tl-dot').forEach(dot => {
-    dot.addEventListener('click', (e) => { e.stopPropagation(); isLive = false; cursor = Number(dot.dataset.jump); syncUI(); });
-  });
-}
-
-function renderActivity() {
+// --- Live activity ticker ---
+function renderActivityTicker() {
   const running = activities.filter(a => a.status === 'running');
   const ticker = document.getElementById('graphTicker'), tickerText = document.getElementById('tickerText');
+  if (!ticker || !tickerText) return;
   if (running.length) {
     const top = running[0], elapsed = Math.max(1, Math.round((Date.now() - top.startedAt) / 1000));
     const toolPart = isSimpleUi() ? `${formatToolLabel(top.tool)}: ` : '';
     tickerText.innerHTML = `<strong>${escHtml(top.agentId)}</strong> · <span class="mono" style="font-size:11px;">${escHtml(toolPart + top.cmd)}</span> · ${fmtDur(elapsed)}`;
-    ticker.querySelector('.pulse-dot').style.background = 'var(--live)';
+    const dot = ticker.querySelector('.pulse-dot');
+    if (dot) dot.style.background = 'var(--live)';
   } else {
     tickerText.textContent = tUi('All AI helpers are ready', 'All agents standing by');
-    ticker.querySelector('.pulse-dot').style.background = 'var(--dim)';
+    const dot = ticker.querySelector('.pulse-dot');
+    if (dot) dot.style.background = 'var(--dim)';
   }
-  document.getElementById('actCount').textContent = running.length || activities.length;
-  document.getElementById('actSummary').textContent = isSimpleUi()
-    ? `${running.length} working · ${activities.length} total actions`
-    : `${running.length} running · ${activities.length} total tool calls`;
-
-  const list = actOnlyRunning ? running : [...activities].reverse();
-  const inFlight = list.filter(a => a.status === 'running'), completed = list.filter(a => a.status !== 'running');
-  const formatActStatus = (st) => {
-    if (!isSimpleUi()) return st;
-    if (st === 'running') return 'Working now';
-    if (st === 'ok') return 'Done';
-    if (st === 'fallback') return 'Backup';
-    return st;
-  };
-  const cardHtml = (a) => {
-    const m = members.find(x => x.id === a.agentId);
-    const dur = a.status === 'running' ? Math.max(1, Math.round((Date.now() - a.startedAt) / 1000)) : a.durationSec;
-    const toolChip = formatToolLabel(a.tool);
-    const feedPart = a.postNum ? (isSimpleUi() ? ` · for message #${Number(a.postNum)}` : ` · feeds #${Number(a.postNum)}`) : '';
-    return `<div class="act-card ${a.status === 'running' ? 'running' : ''}"><div class="act-left">${avatarHtml(m)}<div style="min-width:0;"><div class="act-cmd">${escHtml(a.cmd)}</div><div class="act-sub">${escHtml(a.agentId)} · <span class="code-chip">${escHtml(toolChip)}</span>${feedPart}</div></div></div><div class="act-right"><span>${fmtDur(dur)}</span><span class="act-status ${escHtml(a.status)}">${escHtml(formatActStatus(a.status))}</span></div></div>`;
-  };
-  document.getElementById('actScroll').innerHTML =
-    (inFlight.length ? `<div><div class="act-group-title">${tUi(`Working Now (${inFlight.length})`, `Running Now (${inFlight.length})`)}</div>${inFlight.map(cardHtml).join('')}</div>` : '') +
-    (completed.length ? `<div><div class="act-group-title">${tUi(`Finished Actions (${completed.length})`, `Completed Tool Calls (${completed.length})`)}</div>${completed.map(cardHtml).join('')}</div>` : '');
 }
-setInterval(() => { if (activities.some(a => a.status === 'running')) renderActivity(); }, 1000);
+setInterval(() => { if (activities.some(a => a.status === 'running')) renderActivityTicker(); }, 1000);
 
 // --- Board, Members, Sync ---
 function formatInlineChips(text) {
@@ -2063,12 +1961,16 @@ function updateStepMeta(curPost) {
 
 function syncReplayControlsVisibility() {
   const rc = document.getElementById('replayControls');
-  // Keep the reverse timeline available even while live.
-  const shouldShow = true;
+  const toggleBtn = document.getElementById('replayBarToggleBtn');
+  const shouldShow = showReplayBar || !isLive;
   if (rc) {
     const wasVisible = rc.classList.contains('visible');
     rc.classList.toggle('visible', shouldShow);
     if (wasVisible !== shouldShow) setTimeout(resizeGraph, 10);
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute('aria-checked', String(shouldShow));
+    toggleBtn.querySelector('.switch')?.classList.toggle('on', shouldShow);
   }
   const sb = document.getElementById('settingsBtn');
   if (sb) {
@@ -2105,13 +2007,13 @@ function syncUI() {
   }
   const graphEmptyEl = document.getElementById('graphEmpty');
   if (graphEmptyEl) {
-    const liveMembers = snap.visibleMembers.filter(m => m.role !== 'Orca Project' && snap.stateMap.get(m.id) !== 'retired');
+    const liveMembers = snap.visibleMembers.filter(m => !isPlaceRole(m) && snap.stateMap.get(m.id) !== 'retired');
     graphEmptyEl.hidden = liveMembers.length > 0;
     if (!liveMembers.length) {
       graphEmptyEl.innerHTML = `<strong>${escHtml(tUi('Nothing running in this project', 'No active agents or terminals'))}</strong><span>${escHtml(tUi('Start a preset from Team, or switch to another project above.', 'Launch a preset from the Team tab or pick another project above.'))}</span>`;
     }
   }
-  renderBoard(); renderMembers(); renderTimeline(); renderActivity(); renderFiles();
+  renderBoard(); renderMembers(); renderFiles(); renderActivityTicker();
 }
 
 function renderBoard() {
@@ -2220,16 +2122,15 @@ function renderMembers() {
     (m.sessionId && m.sessionId.toLowerCase().includes(q)) ||
     getMemberOutcome(m).toLowerCase().includes(q)
   );
-  const isPlaceRole = (m) => ['Orca Project', 'Worktree', 'Main Worktree'].includes(m.role);
   const retired = filtered.filter(m => snap.stateMap.get(m.id) === 'retired');
   const places = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && isPlaceRole(m));
-  const working = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && !isPlaceRole(m) && ['active', 'blocked'].includes(snap.stateMap.get(m.id)));
-  const standing = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && !isPlaceRole(m) && !['active', 'blocked'].includes(snap.stateMap.get(m.id)));
+  const working = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && !isPlaceRole(m) && isWorkingState(memberState(m, snap)));
+  const standing = filtered.filter(m => snap.stateMap.get(m.id) !== 'retired' && !isPlaceRole(m) && !isWorkingState(memberState(m, snap)));
   const btnLbl = tUi('Message / Pass', 'Steer / Hand Off');
   const focusLbl = tUi('Show', 'Focus');
   const rowHtml = (m, isRet) => {
     const last = snap.lastPostMap.get(m.id);
-    const rawState = snap.stateMap.get(m.id) || m.liveState || 'waiting';
+    const rawState = memberState(m, snap);
     const stateLabel = formatStateLabel(rawState);
     const stateCls = rawState === 'active' ? 'active' : (rawState === 'blocked' ? 'blocked' : (rawState === 'done' ? 'done' : ''));
     const outcome = getMemberOutcome(m);
@@ -2455,7 +2356,6 @@ function switchTab(name) {
   if (tabBtn) tabBtn.classList.add('active');
   if (viewEl) viewEl.classList.add('active');
   if (name === 'graph') setTimeout(() => { resizeGraph(); fitGraph(); }, 10);
-  if (name === 'timeline') renderTimeline();
   if (name === 'members') {
     renderSessionsSection();
     loadRecentSessions();
@@ -2615,7 +2515,7 @@ document.getElementById('stepFwd').onclick = () => setUserCursor(Math.min(posts.
 const goLive = () => {
   isLive = true;
   isPlaying = false;
-  showReplayBar = true;
+  showReplayBar = replayBarPinned;
   cursor = posts.length;
   document.getElementById('playBtn').textContent = '▶';
   syncUI();
@@ -2939,22 +2839,6 @@ function wireComposer(inputElId, senderElId, btnElId, toggleElId, menuElId) {
 setDispatchToggleState(true);
 wireComposer('composerText', 'composerSender', 'sendPostBtn', 'composerDispatchToggle', 'composerMentionMenu');
 wireComposer('graphComposerText', 'graphComposerSender', 'graphSendPostBtn', 'graphDispatchToggle', 'graphMentionMenu');
-document.getElementById('actFilterBtn').onclick = (e) => {
-  actOnlyRunning = !actOnlyRunning;
-  e.target.textContent = actOnlyRunning
-    ? tUi('Showing: Working Only', 'Showing: Running Only')
-    : tUi('Showing: Everything', 'Showing: All Events');
-  renderActivity();
-};
-document.getElementById('simToolBtn').onclick = () => {
-  const activeAgent = members[Math.floor(Math.random() * members.length)];
-  const sample = [['fs.read', 'inspect package.json & tsconfig.json'], ['git.diff', 'git diff --stat HEAD~1'], ['mcp.query', 'verify schema constraints via MCP'], ['test.run', 'vitest run src/routes/orders.spec.ts']];
-  const [tool, cmd] = sample[Math.floor(Math.random() * sample.length)];
-  const entry = { id: `act-${Date.now()}`, agentId: activeAgent.id, tool, cmd, status: 'running', durationSec: 0, postNum: null, startedAt: Date.now() };
-  activities.unshift(entry); renderActivity();
-  setTimeout(() => { entry.status = 'ok'; entry.durationSec = Math.max(1, Math.round((Date.now() - entry.startedAt) / 1000)); renderActivity(); }, 4500);
-};
-
 // Icon picker & CLI profile presets in + Custom Agent modal
 const picker = document.getElementById('iconPicker');
 function setSelectedIcon(key) {
@@ -4352,7 +4236,7 @@ window.addEventListener('message', (event) => {
     const idx = activities.findIndex(a => a.id === msg.activity.id);
     if (idx >= 0) activities[idx] = { ...activities[idx], ...msg.activity };
     else activities.unshift({ startedAt: Date.now(), ...msg.activity });
-    renderActivity();
+    renderActivityTicker();
   }
 });
 
@@ -4599,11 +4483,15 @@ async function openFileDiff(worktreePath, filePath, btnEl) {
 }
 
 let filesRefreshInFlight = null;
+let filesRefreshQueued = false;
 let lastFilesRefreshAt = 0;
 
 async function refreshFilesForActiveProject({ force = false } = {}) {
   if (!activeProjectId || !activeProjectId.startsWith('orca:')) return;
-  if (filesRefreshInFlight) return filesRefreshInFlight;
+  if (filesRefreshInFlight) {
+    if (force) filesRefreshQueued = true;
+    return filesRefreshInFlight;
+  }
   if (!force && Date.now() - lastFilesRefreshAt < 4000) return;
   filesRefreshInFlight = (async () => {
     try {
@@ -4614,37 +4502,34 @@ async function refreshFilesForActiveProject({ force = false } = {}) {
       if (!data || data.ok === false) return;
       lastFilesRefreshAt = Date.now();
       if (activeProjectId !== projectId) return;
-      if (data.worktreeFiles && typeof data.worktreeFiles === 'object') {
-        worktreeFiles = data.worktreeFiles;
-      }
-      if (Array.isArray(data.fileCollisions)) {
-        fileCollisions = data.fileCollisions;
-      }
+      const incomingFiles = data.worktreeFiles && typeof data.worktreeFiles === 'object' ? data.worktreeFiles : {};
+      const incomingCollisions = Array.isArray(data.fileCollisions) ? data.fileCollisions : [];
+      const counts = data.counts && typeof data.counts === 'object' ? data.counts : {};
+      const totalFiles = Number(counts.totalFiles) || 0;
+      const totalCollisions = Number(counts.totalCollisions) || 0;
+      const worktreeCounts = counts.worktrees && typeof counts.worktrees === 'object' ? counts.worktrees : {};
+      projectFilesCache.set(projectId, { worktreeFiles: incomingFiles, fileCollisions: incomingCollisions });
+      worktreeFiles = incomingFiles;
+      fileCollisions = incomingCollisions;
       const bucket = getActiveBucket();
       if (bucket && bucket.id === projectId) {
         bucket.worktreeFiles = worktreeFiles;
         bucket.fileCollisions = fileCollisions;
-        let totalFiles = 0;
-        for (const list of Object.values(worktreeFiles)) {
-          totalFiles += Array.isArray(list) ? list.length : (Array.isArray(list?.files) ? list.files.length : 0);
-        }
         bucket.changedFilesCount = totalFiles;
-        bucket.collisionCount = fileCollisions.length;
-        const collisionCounts = new Map();
-        for (const c of fileCollisions) {
-          for (const wt of c.worktrees || []) {
-            if (wt?.worktreeId) collisionCounts.set(wt.worktreeId, (collisionCounts.get(wt.worktreeId) || 0) + 1);
+        bucket.collisionCount = totalCollisions;
+        const applyCounts = (list) => {
+          for (const m of list || []) {
+            if (m.role === 'Orca Project') {
+              m.changedFilesCount = totalFiles;
+              m.collisionCount = totalCollisions;
+            } else if (m.worktreeId && worktreeCounts[m.worktreeId]) {
+              m.changedFilesCount = Number(worktreeCounts[m.worktreeId].changedFilesCount) || 0;
+              m.collisionCount = Number(worktreeCounts[m.worktreeId].collisionCount) || 0;
+            }
           }
-        }
-        for (const m of bucket.members || []) {
-          if (m.role === 'Orca Project') {
-            m.changedFilesCount = totalFiles;
-            m.collisionCount = fileCollisions.length;
-          } else if (m.worktreeId && Object.prototype.hasOwnProperty.call(worktreeFiles, m.worktreeId)) {
-            m.changedFilesCount = Array.isArray(worktreeFiles[m.worktreeId]) ? worktreeFiles[m.worktreeId].length : 0;
-            m.collisionCount = collisionCounts.get(m.worktreeId) || 0;
-          }
-        }
+        };
+        applyCounts(bucket.members);
+        applyCounts(members);
         rebuildProjectSelect();
       }
       renderFiles();
@@ -4652,6 +4537,10 @@ async function refreshFilesForActiveProject({ force = false } = {}) {
       // Non-fatal fallback to SSE state
     } finally {
       filesRefreshInFlight = null;
+      if (filesRefreshQueued) {
+        filesRefreshQueued = false;
+        refreshFilesForActiveProject({ force: true });
+      }
     }
   })();
   return filesRefreshInFlight;
@@ -4884,7 +4773,7 @@ function buildDefaultHandoffBrief(ctx) {
 function openSteerDrawerForMember(memberId) {
   const m = members.find(x => x.id === memberId) || { id: memberId, role: 'Swarm Member', model: 'agent', icon: 'bot', avatarBg: '#4b5563', scope: '' };
   const snap = computeSnapshot(cursor);
-  const liveState = snap.stateMap.get(m.id) || m.liveState || 'waiting';
+  const liveState = memberState(m, snap);
   const lastPost = snap.lastPostMap.get(m.id);
   const { byId, byPath } = getWorktreeMetadataMap();
   const wtMeta = (m.worktreeId && byId.get(m.worktreeId)) || (m.worktreePath && byPath.get(m.worktreePath)) || {};
@@ -4935,7 +4824,7 @@ function openSteerDrawerForWorktree(group, preferVerifier = true) {
     member: primaryMember,
     memberId: primaryMember.id,
     role: primaryMember.role || 'Worktree',
-    liveState: snap.stateMap.get(primaryMember.id) || primaryMember.liveState || 'waiting',
+    liveState: memberState(primaryMember, snap),
     outcome: getMemberOutcome(primaryMember),
     sessionId: primaryMember.sessionId || '',
     workspaceId: primaryMember.workspaceId || '',
@@ -5229,10 +5118,11 @@ document.getElementById('handoffForm')?.addEventListener('submit', async (e) => 
 function countWorkingAgents() {
   const bucket = getActiveBucket();
   if (!bucket || activeProjectId === '__demo__' || activeProjectId === '__webhook__') return 0;
+  const snap = computeSnapshot(cursor);
   let working = 0;
   for (const m of bucket.members || []) {
-    if (['Orca Project', 'Worktree', 'Main Worktree'].includes(m.role)) continue;
-    if (m.liveState === 'active') working += 1;
+    if (isPlaceRole(m)) continue;
+    if (isWorkingState(memberState(m, snap))) working += 1;
   }
   return working;
 }
@@ -5289,6 +5179,7 @@ function applyBucket(bucket, resetView = true) {
     }
   });
 
+  const prevMax = Math.max(1, posts.length);
   posts.length = 0;
   (bucket.posts || []).forEach(p => posts.push({ ...p }));
   const extraPosts = dispatchedProjectPosts.get(bucket.id) || [];
@@ -5314,15 +5205,17 @@ function applyBucket(bucket, resetView = true) {
   }
   const wasLive = isLive;
   const prevCursor = cursor;
-  if (resetView || wasLive) {
-    cursor = Math.max(1, posts.length);
+  const wasAtTip = prevCursor >= prevMax;
+  const maxCursor = Math.max(1, posts.length);
+  if (resetView || wasLive || wasAtTip) {
+    cursor = maxCursor;
     isLive = true;
   } else {
     // User is scrubbing through history while live updates keep arriving.
-    cursor = Math.min(Math.max(1, prevCursor), Math.max(1, posts.length));
+    cursor = Math.min(Math.max(1, prevCursor), maxCursor);
     isLive = false;
   }
-  showReplayBar = true;
+  showReplayBar = replayBarPinned;
   if (swarmTitleEl && bucket.id.startsWith('orca:')) {
     swarmTitleEl.textContent = `Orca · ${bucket.name}`;
   } else if (swarmTitleEl && bucket.id === '__demo__') {
@@ -5755,7 +5648,12 @@ function ingestOrcaProjects(projectsList) {
   if (!Array.isArray(projectsList)) return;
   orcaBuckets.clear();
   for (const p of projectsList) {
-    if (p?.id) orcaBuckets.set(p.id, p);
+    if (!p?.id) continue;
+    const cached = projectFilesCache.get(p.id);
+    const hasInlineFiles = p.worktreeFiles && typeof p.worktreeFiles === 'object' && Object.keys(p.worktreeFiles).length > 0;
+    orcaBuckets.set(p.id, cached && !hasInlineFiles
+      ? { ...p, worktreeFiles: cached.worktreeFiles, fileCollisions: cached.fileCollisions }
+      : p);
   }
   rebuildProjectSelect();
 
@@ -5905,7 +5803,7 @@ function handleIncomingServerEvent(data, eventName) {
       const idx = activities.findIndex(a => a.id === act.id);
       if (idx >= 0) activities[idx] = { ...activities[idx], ...act };
       else activities.unshift({ startedAt: Date.now(), ...act });
-      renderActivity();
+      renderActivityTicker();
     }
     return;
   }
@@ -6217,8 +6115,6 @@ function applyUiLanguageMode(nextMode) {
     board: ['Messages', 'Board'],
     members: ['Team', 'Members'],
     graph: ['Map', 'Graph'],
-    timeline: ['Schedule', 'Timeline'],
-    activity: ['Doing Now', 'Activity'],
     files: ['Changed Files', 'Files']
   };
   Object.entries(tabMap).forEach(([viewName, [sTxt, dTxt]]) => {
@@ -6265,13 +6161,7 @@ function applyUiLanguageMode(nextMode) {
   setAttr('graphComposerText', 'placeholder', 'Write a message or @name an AI...', 'Post to board with @handle or @all...');
   setText('graphSendPostBtn', 'Send', 'Send');
 
-  // Timeline, Activity, Files
-  setText('timelineHeaderText', 'Who worked when and who passed jobs · Click any bar or dot to jump there', 'Parallel work spans & @mention handoffs · Click any bar or dot to scrub replay');
-  const actBtn = document.getElementById('actFilterBtn');
-  if (actBtn) {
-    actBtn.textContent = actOnlyRunning ? tUi('Showing: Working Now', 'Showing: Running Only') : tUi('Showing: All Updates', 'Showing: All Events');
-  }
-  setText('simToolBtn', '+ Test Live Update', '+ Simulate Live Tool');
+  // Files
   setText('filesFilterAll', 'All Changed Files', 'All Changed Files');
   setText('filesFilterCollisionsLabel', 'Same File Clashes', 'Collisions Only');
   setAttr('filesSearch', 'placeholder', 'Filter by file, version, or AI', 'Filter by path, branch, or agent');

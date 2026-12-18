@@ -1317,7 +1317,7 @@ function trimProjectForCompact(proj, { maxFiles = 80, maxPosts = 100, maxActivit
   };
 }
 
-function slimWorktreeRecord(w) {
+function slimWorkspaceRecord(w) {
   if (!w || typeof w !== 'object') return w;
   return {
     id: w.id,
@@ -1335,6 +1335,14 @@ function slimWorktreeRecord(w) {
   };
 }
 
+// Project file lists are fetched on demand by GET /api/files. Keep them out of
+// snapshots and orca_update broadcasts so the live stream stays small.
+function slimProjectForWire(proj) {
+  if (!proj || typeof proj !== 'object') return proj;
+  const { worktreeFiles, fileCollisions, ...rest } = proj;
+  return rest;
+}
+
 function getSnapshot({ compact = false, aggressive = false } = {}) {
   const base = {
     type: 'snapshot',
@@ -1343,10 +1351,10 @@ function getSnapshot({ compact = false, aggressive = false } = {}) {
     members,
     posts,
     activities,
-    worktrees: worktrees.map(slimWorktreeRecord),
+    worktrees: worktrees.map(slimWorkspaceRecord),
     terminals,
-    processes: processes.map(slimWorktreeRecord),
-    orcaProjects,
+    processes: processes.map(slimWorkspaceRecord),
+    orcaProjects: orcaProjects.map(slimProjectForWire),
     activeOrcaProjectId,
     activeOrcaWorktreeId,
     activeWorkspaceListId,
@@ -2733,15 +2741,55 @@ function mapOrcaState(state) {
 }
 
 function isLiveTerminalRecord(t) {
-  if (!t || t.connected !== true || t.orphaned) return false;
+  if (!t || t.orphaned || t.connected === false) return false;
   const verdict = String(t.verdict || '').toLowerCase();
-  return verdict !== 'exited' && verdict !== 'closed';
+  return !['exited', 'closed', 'failed', 'error'].includes(verdict);
 }
+
+const TERMINAL_AGENT_STATES = new Set([
+  'done', 'completed', 'finished', 'cancelled', 'canceled', 'killed', 'exited',
+  'stopped', 'failed', 'error', 'errored', 'aborted'
+]);
 
 function isLiveAgentRecord(ag) {
   if (!ag) return false;
   const raw = String(ag.state || ag.mainAgent?.state || ag.status || '').toLowerCase();
-  return !['done', 'completed', 'finished', 'cancelled', 'canceled', 'killed', 'exited'].includes(raw);
+  return !TERMINAL_AGENT_STATES.has(raw);
+}
+
+function worktreeProjectKey(w, wtMeta = {}) {
+  return w?.repoId || wtMeta.repoId || wtMeta.projectId || w?.repo || path.basename(w?.path || '') || 'orca-project';
+}
+
+function aggregateWorktreeFiles(entries) {
+  const worktreeFiles = {};
+  const pathOccurrences = new Map();
+  let totalFiles = 0;
+  for (const entry of entries) {
+    if (!entry || !entry.wtId || Object.prototype.hasOwnProperty.call(worktreeFiles, entry.wtId)) continue;
+    const files = Array.isArray(entry.files) ? entry.files : [];
+    worktreeFiles[entry.wtId] = files;
+    totalFiles += files.length;
+    for (const fileEntry of files) {
+      if (!pathOccurrences.has(fileEntry.path)) pathOccurrences.set(fileEntry.path, []);
+      pathOccurrences.get(fileEntry.path).push({
+        worktreeId: entry.wtId,
+        branch: entry.branch || 'worktree',
+        status: fileEntry.status
+      });
+    }
+  }
+  const fileCollisions = [];
+  const collisionCounts = new Map();
+  for (const [filePath, occurrences] of pathOccurrences.entries()) {
+    if (occurrences.length < 2) continue;
+    fileCollisions.push({ path: filePath, worktrees: occurrences });
+    for (const occ of occurrences) {
+      collisionCounts.set(occ.worktreeId, (collisionCounts.get(occ.worktreeId) || 0) + 1);
+    }
+  }
+  fileCollisions.sort((a, b) => (b.worktrees.length - a.worktrees.length) || a.path.localeCompare(b.path));
+  return { worktreeFiles, fileCollisions, collisionCounts, totalFiles };
 }
 
 function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new Map()) {
@@ -2770,7 +2818,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
 
   for (const w of sourceWorktrees) {
     const wtMeta = wtListById.get(w.worktreeId || w.id) || wtListById.get(w.path) || {};
-    const projectKey = w.repoId || wtMeta.repoId || wtMeta.projectId || w.repo || path.basename(w.path || '') || 'orca-project';
+    const projectKey = worktreeProjectKey(w, wtMeta);
     const projectName = w.repo || (wtMeta.projectId ? wtMeta.projectId.split('/').pop() : null) || path.basename(w.path || '') || 'Orca Project';
 
     if (!projectGroups.has(projectKey)) {
@@ -2793,43 +2841,21 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
     const orderedWts = [...grp.worktrees].sort((a, b) => (a.isMainWorktree ? -1 : 1) - (b.isMainWorktree ? -1 : 1) || (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
 
     // Precompute per-worktree changed files and cross-worktree collisions for this project
-    const worktreeFiles = {};
-    const pathOccurrences = new Map();
-    let totalChangedFilesCount = 0;
-
+    const fileEntries = [];
     for (const w of orderedWts) {
       const wtId = w.worktreeId || w.id || w.path;
       const wtLabel = w.displayName || (w.branch ? w.branch.replace(/^refs\/heads\//, '') : '') || path.basename(w.path || '') || 'worktree';
       const branchShort = (w.branch || '').replace(/^refs\/heads\//, '') || wtLabel;
       const resolvedWtPath = w.path ? path.resolve(w.path) : '';
       const files = (resolvedWtPath && gitFilesByPath.get(resolvedWtPath)) || [];
-      if (!worktreeFiles[wtId]) {
-        worktreeFiles[wtId] = files;
-        totalChangedFilesCount += files.length;
-        for (const fileEntry of files) {
-          if (!pathOccurrences.has(fileEntry.path)) {
-            pathOccurrences.set(fileEntry.path, []);
-          }
-          pathOccurrences.get(fileEntry.path).push({
-            worktreeId: wtId,
-            branch: branchShort,
-            status: fileEntry.status
-          });
-        }
-      }
+      fileEntries.push({ wtId, branch: branchShort, files });
     }
-
-    const fileCollisions = [];
-    const wtCollisionCounts = new Map();
-    for (const [filePath, occurrences] of pathOccurrences.entries()) {
-      if (occurrences.length >= 2) {
-        fileCollisions.push({ path: filePath, worktrees: occurrences });
-        for (const occ of occurrences) {
-          wtCollisionCounts.set(occ.worktreeId, (wtCollisionCounts.get(occ.worktreeId) || 0) + 1);
-        }
-      }
-    }
-    fileCollisions.sort((a, b) => (b.worktrees.length - a.worktrees.length) || a.path.localeCompare(b.path));
+    const {
+      worktreeFiles,
+      fileCollisions,
+      collisionCounts: wtCollisionCounts,
+      totalFiles: totalChangedFilesCount
+    } = aggregateWorktreeFiles(fileEntries);
 
     let liveWorktreeCount = 0;
     let liveTerminalCount = 0;
@@ -2933,8 +2959,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       // Only show worktrees that actually have live activity. Idle/closed worktrees stay out of the live map and team.
       if (wtIsActive) {
         wtNodeHandle = uniqueHandle(`wt-${wtSlug}`);
-        const wtLive = wtIsActive ? 'active' : 'waiting';
-        if (wtLive === 'active') activeCount++;
+        activeCount++;
         const linkedSummary = Array.isArray(w.linkedItems) && w.linkedItems.length
           ? ` · ${w.linkedItems.map(li => `${li.type.toUpperCase()} #${li.number}`).join(', ')}`
           : '';
@@ -2946,7 +2971,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
           icon: 'git',
           scope: `${w.path || branchShort}${linkedSummary}`,
           tags: ['@worktree'],
-          liveState: wtLive,
+          liveState: 'active',
           worktreeId: wtId,
           workspaceId,
           workspaceListId,
@@ -3117,13 +3142,19 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
 }
 
 async function refreshProjectGitFiles(proj) {
-  if (!proj || !proj.rawId) return;
+  const empty = { worktreeFiles: {}, fileCollisions: [], totalFiles: 0, collisionCount: 0, memberCounts: {} };
+  if (!proj || !proj.rawId) return empty;
+  const wtListById = new Map();
+  for (const w of worktrees) {
+    if (w?.id) wtListById.set(w.id, w);
+    if (w?.path) wtListById.set(w.path, w);
+  }
   const matching = [];
   const seen = new Set();
   for (const w of [...processes, ...worktrees]) {
     if (!w || !w.path || w.workspaceKind === 'folder-workspace' || w.isArchived) continue;
-    const projectKey = w.repoId || w.projectId || w.repo || path.basename(w.path || '');
-    if (projectKey !== proj.rawId) continue;
+    const wtMeta = wtListById.get(w.worktreeId || w.id) || wtListById.get(w.path) || {};
+    if (worktreeProjectKey(w, wtMeta) !== proj.rawId) continue;
     const wtId = w.worktreeId || w.id || w.path;
     if (seen.has(wtId)) continue;
     seen.add(wtId);
@@ -3138,47 +3169,22 @@ async function refreshProjectGitFiles(proj) {
   await Promise.all(matching.map(async m => {
     filesByWt.set(m.wtId, await scanWorktreeGitFiles(m.path, m.workspaceKind));
   }));
-
-  const worktreeFiles = {};
-  const pathOccurrences = new Map();
-  let totalFiles = 0;
-  for (const m of matching) {
-    const files = filesByWt.get(m.wtId) || [];
-    worktreeFiles[m.wtId] = files;
-    totalFiles += files.length;
-    for (const f of files) {
-      if (!pathOccurrences.has(f.path)) pathOccurrences.set(f.path, []);
-      pathOccurrences.get(f.path).push({
-        worktreeId: m.wtId,
-        branch: m.branch || 'worktree',
-        status: f.status
-      });
-    }
+  const entries = matching.map(m => ({ wtId: m.wtId, branch: m.branch || 'worktree', files: filesByWt.get(m.wtId) || [] }));
+  const agg = aggregateWorktreeFiles(entries);
+  const memberCounts = {};
+  for (const [wtId, files] of Object.entries(agg.worktreeFiles)) {
+    memberCounts[wtId] = {
+      changedFilesCount: files.length,
+      collisionCount: agg.collisionCounts.get(wtId) || 0
+    };
   }
-  const fileCollisions = [];
-  const collisionCounts = new Map();
-  for (const [filePath, occurrences] of pathOccurrences.entries()) {
-    if (occurrences.length < 2) continue;
-    fileCollisions.push({ path: filePath, worktrees: occurrences });
-    for (const occ of occurrences) {
-      collisionCounts.set(occ.worktreeId, (collisionCounts.get(occ.worktreeId) || 0) + 1);
-    }
-  }
-  fileCollisions.sort((a, b) => (b.worktrees.length - a.worktrees.length) || a.path.localeCompare(b.path));
-
-  proj.worktreeFiles = worktreeFiles;
-  proj.fileCollisions = fileCollisions;
-  proj.changedFilesCount = totalFiles;
-  proj.collisionCount = fileCollisions.length;
-  for (const m of proj.members || []) {
-    if (m.worktreeId && worktreeFiles[m.worktreeId] !== undefined) {
-      m.changedFilesCount = worktreeFiles[m.worktreeId].length;
-      m.collisionCount = collisionCounts.get(m.worktreeId) || 0;
-    } else if (m.role === 'Orca Project') {
-      m.changedFilesCount = totalFiles;
-      m.collisionCount = fileCollisions.length;
-    }
-  }
+  return {
+    worktreeFiles: agg.worktreeFiles,
+    fileCollisions: agg.fileCollisions,
+    totalFiles: agg.totalFiles,
+    collisionCount: agg.fileCollisions.length,
+    memberCounts
+  };
 }
 
 let pollInFlight = false;
@@ -3383,9 +3389,9 @@ async function pollOrca() {
 
       if (changed) {
         broadcast('orca_update', {
-          worktrees: worktrees.map(slimWorktreeRecord),
+          worktrees: worktrees.map(slimWorkspaceRecord),
           terminals,
-          orcaProjects,
+          orcaProjects: orcaProjects.map(slimProjectForWire),
           orcaStatus,
           activeOrcaProjectId,
           activeOrcaWorktreeId,
@@ -3843,12 +3849,17 @@ async function handleRequest(req, res, { onShutdown } = {}) {
     } else {
       proj = orcaProjects[0] || null;
     }
-    if (proj) await refreshProjectGitFiles(proj);
+    const files = proj ? await refreshProjectGitFiles(proj) : null;
     sendJson(res, 200, {
       ok: true,
       projectId: proj ? proj.id : null,
-      worktreeFiles: proj ? (proj.worktreeFiles || {}) : {},
-      fileCollisions: proj ? (proj.fileCollisions || []) : []
+      worktreeFiles: files ? files.worktreeFiles : {},
+      fileCollisions: files ? files.fileCollisions : [],
+      counts: files ? {
+        totalFiles: files.totalFiles,
+        totalCollisions: files.collisionCount,
+        worktrees: files.memberCounts
+      } : { totalFiles: 0, totalCollisions: 0, worktrees: {} }
     });
     return;
   }
