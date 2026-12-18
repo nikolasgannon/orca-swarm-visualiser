@@ -2761,6 +2761,28 @@ function worktreeProjectKey(w, wtMeta = {}) {
   return w?.repoId || wtMeta.repoId || wtMeta.projectId || w?.repo || path.basename(w?.path || '') || 'orca-project';
 }
 
+function isWorkingWorktreeStatus(w) {
+  return Boolean(w?.isActive) || ['active', 'working'].includes(String(w?.status || '').toLowerCase());
+}
+
+function collectLiveTerminalWorktreeKeys(termList) {
+  const keys = new Set();
+  for (const t of termList) {
+    if (t.worktreeId) keys.add(t.worktreeId);
+    if (t.worktreePath) keys.add(path.resolve(t.worktreePath));
+  }
+  return keys;
+}
+
+function isLiveOrRecentWorktree(w, liveTermWtKeys, recentCutoff) {
+  if (!w || !w.path || w.workspaceKind === 'folder-workspace' || w.isArchived) return false;
+  const resolvedPath = path.resolve(w.path);
+  const hasLiveTerm = [w.worktreeId, w.id, w.path, resolvedPath].filter(Boolean).some(k => liveTermWtKeys.has(k));
+  const hasLiveAgent = Array.isArray(w.agents) && w.agents.some(isLiveAgentRecord);
+  const isRecent = Number(w.lastActivityAt || 0) >= recentCutoff;
+  return hasLiveTerm || hasLiveAgent || isWorkingWorktreeStatus(w) || isRecent;
+}
+
 function aggregateWorktreeFiles(entries) {
   const worktreeFiles = {};
   const pathOccurrences = new Map();
@@ -2864,7 +2886,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       const wtTerms = (termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || []).filter(isLiveTerminalRecord);
       const wtAgents = (Array.isArray(w.agents) ? w.agents : []).filter(isLiveAgentRecord);
       liveTerminalCount += wtTerms.length;
-      if (wtTerms.length > 0 || wtAgents.length > 0 || w.isActive || ['active', 'working'].includes(String(w.status || '').toLowerCase())) {
+      if (wtTerms.length > 0 || wtAgents.length > 0 || isWorkingWorktreeStatus(w)) {
         liveWorktreeCount += 1;
       }
     }
@@ -2954,7 +2976,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       const parentWtHandle = (w.parentWorktreeId && wtHandleById.get(w.parentWorktreeId)) || rootHandle;
       let wtNodeHandle = parentWtHandle;
       const hasActiveAgent = agents.some(ag => ['active', 'blocked'].includes(mapOrcaState(ag.state || ag.mainAgent?.state)));
-      const wtIsActive = wtTerms.length > 0 || hasActiveAgent || w.isActive || ['active', 'working'].includes(String(w.status || '').toLowerCase());
+      const wtIsActive = wtTerms.length > 0 || hasActiveAgent || isWorkingWorktreeStatus(w);
 
       // Only show worktrees that actually have live activity. Idle/closed worktrees stay out of the live map and team.
       if (wtIsActive) {
@@ -3115,7 +3137,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       id: grp.id,
       rawId: grp.rawId,
       name: grp.name,
-      worktreeCount: grp.worktrees.length,
+      worktreeCount: liveWorktreeCount,
       agentCount: totalAgents,
       terminalCount: totalTerminals,
       activeCount,
@@ -3149,10 +3171,13 @@ async function refreshProjectGitFiles(proj) {
     if (w?.id) wtListById.set(w.id, w);
     if (w?.path) wtListById.set(w.path, w);
   }
+  const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const liveTermWtKeys = collectLiveTerminalWorktreeKeys(terminals);
+  const sourceWorktrees = (processes.length ? processes : worktrees).filter(w => w && !w.isArchived);
   const matching = [];
   const seen = new Set();
-  for (const w of [...processes, ...worktrees]) {
-    if (!w || !w.path || w.workspaceKind === 'folder-workspace' || w.isArchived) continue;
+  for (const w of sourceWorktrees) {
+    if (!isLiveOrRecentWorktree(w, liveTermWtKeys, recentCutoff)) continue;
     const wtMeta = wtListById.get(w.worktreeId || w.id) || wtListById.get(w.path) || {};
     if (worktreeProjectKey(w, wtMeta) !== proj.rawId) continue;
     const wtId = w.worktreeId || w.id || w.path;
@@ -3329,27 +3354,16 @@ async function pollOrca() {
         };
       }).filter(isLiveTerminalRecord);
 
-      const liveTermWtKeys = new Set();
-      for (const t of newTerminals) {
-        if (t.worktreeId) liveTermWtKeys.add(t.worktreeId);
-        if (t.worktreePath) liveTermWtKeys.add(path.resolve(t.worktreePath));
-      }
+      const liveTermWtKeys = collectLiveTerminalWorktreeKeys(newTerminals);
 
       // Only scan git state for worktrees that are live, active, or recently touched.
-      // The selected project's full worktree set is scanned on demand by GET /api/files.
+      // Selected-project files are refreshed on demand by GET /api/files with the same predicate.
       const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
       const allWorktreeEntries = psWorktrees.length ? psWorktrees : newWorktrees;
       const gitTargets = new Map();
       for (const w of allWorktreeEntries) {
-        if (!w || !w.path || w.workspaceKind === 'folder-workspace' || w.isArchived) continue;
-        const resolvedPath = path.resolve(w.path);
-        const hasLiveTerm = [w.worktreeId, w.id, w.path, resolvedPath].filter(Boolean).some(k => liveTermWtKeys.has(k));
-        const hasLiveAgent = Array.isArray(w.agents) && w.agents.some(isLiveAgentRecord);
-        const isLiveStatus = w.isActive || ['active', 'working'].includes(String(w.status || '').toLowerCase());
-        const isRecent = Number(w.lastActivityAt || 0) >= recentCutoff;
-        if (hasLiveTerm || hasLiveAgent || isLiveStatus || isRecent) {
-          gitTargets.set(resolvedPath, { path: w.path, workspaceKind: w.workspaceKind });
-        }
+        if (!isLiveOrRecentWorktree(w, liveTermWtKeys, recentCutoff)) continue;
+        gitTargets.set(path.resolve(w.path), { path: w.path, workspaceKind: w.workspaceKind });
       }
       const gitFilesByPath = new Map();
       await Promise.all(
@@ -3358,13 +3372,6 @@ async function pollOrca() {
           gitFilesByPath.set(resolvedPath, files);
         })
       );
-      for (const w of allWorktreeEntries) {
-        if (!w || !w.path || w.workspaceKind === 'folder-workspace' || w.isArchived) continue;
-        const resolvedPath = path.resolve(w.path);
-        if (gitFilesByPath.has(resolvedPath)) continue;
-        const cached = gitScanCache.get(resolvedPath);
-        if (cached?.files?.length) gitFilesByPath.set(resolvedPath, cached.files);
-      }
 
       const newOrcaProjects = buildOrcaProjects(newWorktrees, psWorktrees, newTerminals, gitFilesByPath);
 

@@ -948,7 +948,6 @@
           <span class="pulse-dot"></span>
           <span id="tickerText" class="ticker-text">Loading live tool stream…</span>
         </div>
-        <span id="graphTickerAction" style="display:none;"></span>
       </div>
       <div id="graphEmpty" class="graph-empty" hidden></div>
 
@@ -1280,9 +1279,9 @@ const PLACE_ROLES = ['Orca Project', 'Worktree', 'Main Worktree'];
 const WORKING_STATES = ['active', 'blocked'];
 function isPlaceRole(m) { return Boolean(m && PLACE_ROLES.includes(m.role)); }
 function isWorkingState(state) { return WORKING_STATES.includes(state); }
-function memberState(m, snap = null) {
-  const current = snap || computeSnapshot(cursor);
-  return current.stateMap.get(m?.id) || m?.liveState || 'waiting';
+function isProjectRole(m) { return m?.role === 'Orca Project'; }
+function memberState(m, snap) {
+  return snap.stateMap.get(m?.id) || m?.liveState || 'waiting';
 }
 
 const isOrcaPanel = typeof window.orca?.plugin?.request === 'function' &&
@@ -1933,7 +1932,7 @@ function renderActivityTicker() {
     if (dot) dot.style.background = 'var(--dim)';
   }
 }
-setInterval(() => { if (activities.some(a => a.status === 'running')) renderActivityTicker(); }, 1000);
+setInterval(() => { if (document.visibilityState !== 'hidden' && activities.some(a => a.status === 'running')) renderActivityTicker(); }, 1000);
 
 // --- Board, Members, Sync ---
 function formatInlineChips(text) {
@@ -2371,8 +2370,6 @@ if (graphTickerEl) {
   graphTickerEl.style.cursor = 'default';
   graphTickerEl.removeAttribute('title');
 }
-const graphTickerActionEl = document.getElementById('graphTickerAction');
-if (graphTickerActionEl) graphTickerActionEl.style.display = 'none';
 document.getElementById('spcExpandBtn').onclick = (e) => {
   const card = document.getElementById('selectedPostCard');
   card.classList.toggle('expanded');
@@ -4519,7 +4516,7 @@ async function refreshFilesForActiveProject({ force = false } = {}) {
         bucket.collisionCount = totalCollisions;
         const applyCounts = (list) => {
           for (const m of list || []) {
-            if (m.role === 'Orca Project') {
+            if (isProjectRole(m)) {
               m.changedFilesCount = totalFiles;
               m.collisionCount = totalCollisions;
             } else if (m.worktreeId && worktreeCounts[m.worktreeId]) {
@@ -5179,7 +5176,6 @@ function applyBucket(bucket, resetView = true) {
     }
   });
 
-  const prevMax = Math.max(1, posts.length);
   posts.length = 0;
   (bucket.posts || []).forEach(p => posts.push({ ...p }));
   const extraPosts = dispatchedProjectPosts.get(bucket.id) || [];
@@ -5205,9 +5201,8 @@ function applyBucket(bucket, resetView = true) {
   }
   const wasLive = isLive;
   const prevCursor = cursor;
-  const wasAtTip = prevCursor >= prevMax;
   const maxCursor = Math.max(1, posts.length);
-  if (resetView || wasLive || wasAtTip) {
+  if (resetView || wasLive) {
     cursor = maxCursor;
     isLive = true;
   } else {
@@ -5662,7 +5657,7 @@ function ingestOrcaProjects(projectsList) {
       };
       if (Array.isArray(p.members)) {
         next.members = p.members.map(m => {
-          if (m.role === 'Orca Project') return { ...m, changedFilesCount: cached.totalFiles, collisionCount: cached.totalCollisions };
+          if (isProjectRole(m)) return { ...m, changedFilesCount: cached.totalFiles, collisionCount: cached.totalCollisions };
           const wc = m.worktreeId && cached.worktreeCounts ? cached.worktreeCounts[m.worktreeId] : null;
           return wc ? { ...m, changedFilesCount: Number(wc.changedFilesCount) || 0, collisionCount: Number(wc.collisionCount) || 0 } : m;
         });
@@ -5728,9 +5723,7 @@ function updateActiveOrcaFields(data) {
 function handleIncomingServerEvent(data, eventName) {
   if (!data) return;
   const kind = eventName || data.type;
-  if (document.visibilityState === 'hidden' && (kind === 'snapshot' || kind === 'orca_update' || kind === 'orca_update_ping')) {
-    return;
-  }
+  if (document.visibilityState === 'hidden') return;
 
   if (kind === 'snapshot') {
     lastSnapshotRefreshAt = Date.now();
@@ -6016,9 +6009,7 @@ function connectLiveStream() {
     }, 12000);
 
     const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && Date.now() - lastSnapshotRefreshAt > 4000) {
-        refreshSnapshotNow();
-      }
+      if (document.visibilityState === 'visible') refreshSnapshotNow();
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
@@ -6162,7 +6153,6 @@ function applyUiLanguageMode(nextMode) {
   }
 
   setAttr('graphTicker', 'title', 'Open Doing Now tab', 'Open Activity tab');
-  setText('graphTickerAction', 'Doing Now →', 'Activity →');
   setText('zoomFitBtn', 'Fit All', 'Fit');
   setAttr('zoomFitBtn', 'title', 'Fit all AIs on screen', 'Fit all agents');
   setText('legendDirect', '→ Message to one AI (thicker = more)', '→ @mention, width = count');
