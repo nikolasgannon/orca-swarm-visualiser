@@ -1969,12 +1969,12 @@ function syncReplayControlsVisibility() {
     if (wasVisible !== shouldShow) setTimeout(resizeGraph, 10);
   }
   if (toggleBtn) {
-    toggleBtn.setAttribute('aria-checked', String(shouldShow));
-    toggleBtn.querySelector('.switch')?.classList.toggle('on', shouldShow);
+    toggleBtn.setAttribute('aria-checked', String(replayBarPinned));
+    toggleBtn.querySelector('.switch')?.classList.toggle('on', replayBarPinned);
   }
   const sb = document.getElementById('settingsBtn');
   if (sb) {
-    sb.classList.toggle('has-badge', Boolean(!followActiveOrca));
+    sb.classList.toggle('has-badge', Boolean(replayBarPinned || !followActiveOrca));
   }
 }
 
@@ -4508,7 +4508,7 @@ async function refreshFilesForActiveProject({ force = false } = {}) {
       const totalFiles = Number(counts.totalFiles) || 0;
       const totalCollisions = Number(counts.totalCollisions) || 0;
       const worktreeCounts = counts.worktrees && typeof counts.worktrees === 'object' ? counts.worktrees : {};
-      projectFilesCache.set(projectId, { worktreeFiles: incomingFiles, fileCollisions: incomingCollisions });
+      projectFilesCache.set(projectId, { worktreeFiles: incomingFiles, fileCollisions: incomingCollisions, totalFiles, totalCollisions, worktreeCounts });
       worktreeFiles = incomingFiles;
       fileCollisions = incomingCollisions;
       const bucket = getActiveBucket();
@@ -5651,9 +5651,24 @@ function ingestOrcaProjects(projectsList) {
     if (!p?.id) continue;
     const cached = projectFilesCache.get(p.id);
     const hasInlineFiles = p.worktreeFiles && typeof p.worktreeFiles === 'object' && Object.keys(p.worktreeFiles).length > 0;
-    orcaBuckets.set(p.id, cached && !hasInlineFiles
-      ? { ...p, worktreeFiles: cached.worktreeFiles, fileCollisions: cached.fileCollisions }
-      : p);
+    let next = p;
+    if (cached && !hasInlineFiles) {
+      next = {
+        ...p,
+        worktreeFiles: cached.worktreeFiles,
+        fileCollisions: cached.fileCollisions,
+        changedFilesCount: cached.totalFiles,
+        collisionCount: cached.totalCollisions
+      };
+      if (Array.isArray(p.members)) {
+        next.members = p.members.map(m => {
+          if (m.role === 'Orca Project') return { ...m, changedFilesCount: cached.totalFiles, collisionCount: cached.totalCollisions };
+          const wc = m.worktreeId && cached.worktreeCounts ? cached.worktreeCounts[m.worktreeId] : null;
+          return wc ? { ...m, changedFilesCount: Number(wc.changedFilesCount) || 0, collisionCount: Number(wc.collisionCount) || 0 } : m;
+        });
+      }
+    }
+    orcaBuckets.set(p.id, next);
   }
   rebuildProjectSelect();
 

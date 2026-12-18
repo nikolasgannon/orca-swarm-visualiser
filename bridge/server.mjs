@@ -1394,7 +1394,7 @@ function getSnapshot({ compact = false, aggressive = false } = {}) {
       preview: typeof t?.preview === 'string' && t.preview.length > 160 ? truncateText(t.preview, 160) : t?.preview
     })),
     processes: [],
-    orcaProjects: orcaProjects.map(proj =>
+    orcaProjects: base.orcaProjects.map(proj =>
       trimProjectForCompact(
         proj,
         aggressive
