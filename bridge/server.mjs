@@ -2823,8 +2823,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
 
   const termsByPane = new Map();
   const termsByWorktree = new Map();
-  for (const t of termList) {
-    if (!isLiveTerminalRecord(t)) continue;
+  for (const t of (Array.isArray(termList) ? termList : []).filter(isLiveTerminalRecord)) {
     if (t.tabId && t.leafId) termsByPane.set(`${t.tabId}:${t.leafId}`, t);
     if (t.recordedPaneKey) termsByPane.set(t.recordedPaneKey, t);
     const wtKey = t.worktreeId || t.worktreePath;
@@ -2853,7 +2852,9 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       });
     }
     const grp = projectGroups.get(projectKey);
-    grp.worktrees.push({ ...wtMeta, ...w });
+    const merged = { ...wtMeta, ...w };
+    merged.agents = Array.isArray(merged.agents) ? merged.agents.filter(isLiveAgentRecord) : [];
+    grp.worktrees.push(merged);
     grp.lastActivityAt = Math.max(grp.lastActivityAt, Number(w.lastActivityAt || 0));
   }
 
@@ -2883,8 +2884,8 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
     let liveTerminalCount = 0;
     for (const w of orderedWts) {
       const wtId = w.worktreeId || w.id || w.path;
-      const wtTerms = (termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || []).filter(isLiveTerminalRecord);
-      const wtAgents = (Array.isArray(w.agents) ? w.agents : []).filter(isLiveAgentRecord);
+      const wtTerms = termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || [];
+      const wtAgents = w.agents;
       liveTerminalCount += wtTerms.length;
       if (wtTerms.length > 0 || wtAgents.length > 0 || isWorkingWorktreeStatus(w)) {
         liveWorktreeCount += 1;
@@ -2966,8 +2967,8 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       const wtPath = w.path || '';
       const wtChangedCount = (worktreeFiles[wtId] || []).length;
       const wtCollisionCount = wtCollisionCounts.get(wtId) || 0;
-      const agents = (Array.isArray(w.agents) ? w.agents : []).filter(isLiveAgentRecord);
-      const wtTerms = (termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || []).filter(isLiveTerminalRecord);
+      const agents = w.agents;
+      const wtTerms = termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || [];
       const primaryWtTerm = wtTerms.find(t => t.connected && t.writable) || wtTerms.find(t => t.connected) || wtTerms[0] || null;
       const primaryTermHandle = primaryWtTerm ? (primaryWtTerm.handle || null) : null;
       totalTerminals += wtTerms.length;

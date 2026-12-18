@@ -1283,6 +1283,22 @@ function isProjectRole(m) { return m?.role === 'Orca Project'; }
 function memberState(m, snap) {
   return snap.stateMap.get(m?.id) || m?.liveState || 'waiting';
 }
+function memberWithFileCounts(m, fileCounts) {
+  if (isProjectRole(m)) return { ...m, changedFilesCount: fileCounts.totalFiles, collisionCount: fileCounts.totalCollisions };
+  const wc = m.worktreeId && fileCounts.worktreeCounts ? fileCounts.worktreeCounts[m.worktreeId] : null;
+  return wc ? { ...m, changedFilesCount: Number(wc.changedFilesCount) || 0, collisionCount: Number(wc.collisionCount) || 0 } : m;
+}
+function applyFileCountsToList(list, fileCounts) {
+  if (!Array.isArray(list)) return;
+  for (let i = 0; i < list.length; i++) list[i] = memberWithFileCounts(list[i], fileCounts);
+}
+function applyServerFileCounts(bucket, fileCounts) {
+  if (!bucket) return;
+  bucket.changedFilesCount = fileCounts.totalFiles;
+  bucket.collisionCount = fileCounts.totalCollisions;
+  applyFileCountsToList(bucket.members, fileCounts);
+  if (bucket.id === activeProjectId) applyFileCountsToList(members, fileCounts);
+}
 
 const isOrcaPanel = typeof window.orca?.plugin?.request === 'function' &&
   window.location.protocol !== 'http:' &&
@@ -4505,28 +4521,15 @@ async function refreshFilesForActiveProject({ force = false } = {}) {
       const totalFiles = Number(counts.totalFiles) || 0;
       const totalCollisions = Number(counts.totalCollisions) || 0;
       const worktreeCounts = counts.worktrees && typeof counts.worktrees === 'object' ? counts.worktrees : {};
-      projectFilesCache.set(projectId, { worktreeFiles: incomingFiles, fileCollisions: incomingCollisions, totalFiles, totalCollisions, worktreeCounts });
+      const fileCounts = { totalFiles, totalCollisions, worktreeCounts };
+      projectFilesCache.set(projectId, { worktreeFiles: incomingFiles, fileCollisions: incomingCollisions, ...fileCounts });
       worktreeFiles = incomingFiles;
       fileCollisions = incomingCollisions;
       const bucket = getActiveBucket();
       if (bucket && bucket.id === projectId) {
         bucket.worktreeFiles = worktreeFiles;
         bucket.fileCollisions = fileCollisions;
-        bucket.changedFilesCount = totalFiles;
-        bucket.collisionCount = totalCollisions;
-        const applyCounts = (list) => {
-          for (const m of list || []) {
-            if (isProjectRole(m)) {
-              m.changedFilesCount = totalFiles;
-              m.collisionCount = totalCollisions;
-            } else if (m.worktreeId && worktreeCounts[m.worktreeId]) {
-              m.changedFilesCount = Number(worktreeCounts[m.worktreeId].changedFilesCount) || 0;
-              m.collisionCount = Number(worktreeCounts[m.worktreeId].collisionCount) || 0;
-            }
-          }
-        };
-        applyCounts(bucket.members);
-        applyCounts(members);
+        applyServerFileCounts(bucket, fileCounts);
         rebuildProjectSelect();
       }
       renderFiles();
@@ -5648,20 +5651,15 @@ function ingestOrcaProjects(projectsList) {
     const hasInlineFiles = p.worktreeFiles && typeof p.worktreeFiles === 'object' && Object.keys(p.worktreeFiles).length > 0;
     let next = p;
     if (cached && !hasInlineFiles) {
+      const fileCounts = { totalFiles: cached.totalFiles, totalCollisions: cached.totalCollisions, worktreeCounts: cached.worktreeCounts };
       next = {
         ...p,
         worktreeFiles: cached.worktreeFiles,
         fileCollisions: cached.fileCollisions,
-        changedFilesCount: cached.totalFiles,
-        collisionCount: cached.totalCollisions
+        changedFilesCount: fileCounts.totalFiles,
+        collisionCount: fileCounts.totalCollisions
       };
-      if (Array.isArray(p.members)) {
-        next.members = p.members.map(m => {
-          if (isProjectRole(m)) return { ...m, changedFilesCount: cached.totalFiles, collisionCount: cached.totalCollisions };
-          const wc = m.worktreeId && cached.worktreeCounts ? cached.worktreeCounts[m.worktreeId] : null;
-          return wc ? { ...m, changedFilesCount: Number(wc.changedFilesCount) || 0, collisionCount: Number(wc.collisionCount) || 0 } : m;
-        });
-      }
+      if (Array.isArray(p.members)) next.members = p.members.map(m => memberWithFileCounts(m, fileCounts));
     }
     orcaBuckets.set(p.id, next);
   }
