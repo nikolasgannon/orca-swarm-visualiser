@@ -5960,6 +5960,7 @@ function connectLiveStream() {
           if (!msg || typeof msg !== 'object') return;
           const evName = msg.event || msg.type;
           const evData = 'data' in msg ? msg.data : msg;
+          if (document.visibilityState === 'hidden') return;
           if (evName === 'orca_update_ping') {
             scheduleSnapshotRefresh(100);
             return;
