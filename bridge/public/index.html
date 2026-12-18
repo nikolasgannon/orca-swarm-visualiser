@@ -132,6 +132,9 @@
     .tab.active::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--text); border-radius: 1px; }
     .tab-count { font-size: 11.5px; color: var(--dim); font-weight: 400; font-variant-numeric: tabular-nums; }
 
+    .activity-subtabs { padding: 8px 16px 0; }
+    .activity-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .activity-panel[hidden] { display: none; }
     main { flex: 1; position: relative; overflow: hidden; min-width: 0; max-width: 100%; }
     .view { position: absolute; inset: 0; display: none; flex-direction: column; background: var(--bg); min-width: 0; max-width: 100%; overflow-x: hidden; }
     .view.active { display: flex; }
@@ -881,6 +884,7 @@
     <button class="tab" data-tab="board" data-view="board"><span class="tab-label">Board</span> <span id="boardCount" class="tab-count">0</span></button>
     <button class="tab" data-tab="members" data-view="members"><span class="tab-label">Members</span> <span id="membersCount" class="tab-count">0</span></button>
     <button class="tab active" data-tab="graph" data-view="graph"><span class="tab-label">Graph</span></button>
+    <button class="tab" data-tab="activity" data-view="activity"><span class="tab-label">Activity</span> <span id="actCount" class="tab-count">0</span></button>
     <button class="tab" data-tab="files" data-view="files"><span class="tab-label">Files</span> <span id="filesCount" class="tab-count">0</span><span id="filesCollisionBadge" class="tab-warn-badge" style="display:none;" title="Cross-worktree file collisions">0</span></button>
   </div>
 
@@ -943,11 +947,12 @@
         </div>
       </div>
 
-      <div id="graphTicker" class="live-ticker">
+      <div id="graphTicker" class="live-ticker" title="Open Activity tab">
         <div class="ticker-left">
           <span class="pulse-dot"></span>
           <span id="tickerText" class="ticker-text">Loading live tool stream…</span>
         </div>
+        <span id="graphTickerAction" style="font-size:11.5px; color:var(--muted); flex-shrink:0;">Activity →</span>
       </div>
       <div id="graphEmpty" class="graph-empty" hidden></div>
 
@@ -995,6 +1000,33 @@
           <button id="graphSendPostBtn" class="ghost-btn">Send</button>
         </div>
         <div id="graphDispatchStatus" class="composer-status" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <!-- ACTIVITY (Timeline and tool stream consolidated in one tab) -->
+    <section id="view-activity" class="view">
+      <div class="activity-subtabs">
+        <div class="seg-toggle" role="tablist" aria-label="Activity view">
+          <button type="button" id="activityTimelineBtn" class="seg-btn active">Timeline</button>
+          <button type="button" id="activityFeedBtn" class="seg-btn">Activity</button>
+        </div>
+      </div>
+      <div id="activityTimelinePanel" class="activity-panel">
+        <div class="timeline-header">
+          <span id="timelineHeaderText">Parallel work spans &amp; @mention handoffs · Click any bar or dot to scrub replay</span>
+          <span id="tlStepText" style="font-family:var(--mono); font-size:11px;"></span>
+        </div>
+        <div id="timelineScroll" class="timeline-scroll"></div>
+      </div>
+      <div id="activityFeedPanel" class="activity-panel" hidden>
+        <div class="act-toolbar">
+          <div style="display:flex; gap:6px; align-items:center;">
+            <button id="actFilterBtn" class="ghost-btn">Showing: All Events</button>
+            <button id="simToolBtn" class="ghost-btn">+ Simulate Live Tool</button>
+          </div>
+          <span id="actSummary" style="font-size:12px; color:var(--muted);"></span>
+        </div>
+        <div id="actScroll" class="act-scroll"></div>
       </div>
     </section>
 
@@ -1256,7 +1288,8 @@ const activities = [
 
 let cursor = posts.length, isLive = true, isPlaying = false, pacing = 'even', speed = 1;
 let showReplayBar = true, replayBarPinned = true;
-let hideInactive = false, expandAll = true, filterMember = '', retiredExpanded = false, selectedIcon = 'bot';
+let hideInactive = false, expandAll = true, filterMember = '', retiredExpanded = false, actOnlyRunning = false, selectedIcon = 'bot';
+let activitySubView = 'timeline';
 let presetsExpanded = false;
 let worktreeFiles = {};
 let fileCollisions = [];
@@ -1605,6 +1638,28 @@ function computeSnapshot(limit) {
   return { visibleMembers, stateMap, lastPostMap, sentCount, recvCount, edgeMap, noMentionSet, activePost };
 }
 
+function computeTimelineSegments() {
+  const maxSec = Math.max(60, ...posts.map(p => p.sec));
+  const openSince = new Map(), segments = new Map(members.map(m => [m.id, []])), handoffs = [];
+  for (const p of posts) {
+    const start = openSince.get(p.from);
+    if (start !== undefined && p.sec > start.sec) {
+      segments.get(p.from)?.push({ fromSec: start.sec, toSec: p.sec, wakePost: start.post, endPost: p, isStall: p.text.startsWith('[stall]') });
+      openSince.delete(p.from);
+    } else {
+      segments.get(p.from)?.push({ fromSec: p.sec, toSec: Math.min(maxSec, p.sec + Math.max(12, maxSec * 0.025)), wakePost: p, endPost: p, isDispatch: true, isStall: p.text.startsWith('[stall]') });
+    }
+    for (const t of resolveTargets(p.to, p.from).direct) {
+      if (!openSince.has(t)) openSince.set(t, { sec: p.sec, post: p });
+      handoffs.push({ from: p.from, to: t, sec: p.sec, post: p });
+    }
+  }
+  for (const [id, start] of openSince.entries()) {
+    if (maxSec > start.sec) segments.get(id)?.push({ fromSec: start.sec, toSec: maxSec, wakePost: start.post, endPost: null, open: true });
+  }
+  return { maxSec, segments, handoffs };
+}
+
 const tooltip = document.getElementById('tooltip');
 function showTooltip(cx, cy, title, body) {
   tooltip.innerHTML = `<div class="tt-title">${escHtml(title)}</div><div>${escHtml(body)}</div>`;
@@ -1709,7 +1764,7 @@ function resizeGraph() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   layoutNodes(false);
 }
-window.addEventListener('resize', () => { resizeGraph(); updateStepMeta(computeSnapshot(cursor).activePost); });
+window.addEventListener('resize', () => { resizeGraph(); renderTimeline(); updateStepMeta(computeSnapshot(cursor).activePost); });
 
 function layoutNodes(preserve = true) {
   if (!W || !H) return;
@@ -1931,24 +1986,93 @@ document.getElementById('zoomOutBtn').onclick = () => setZoom(cam.zoom / 1.18);
 document.getElementById('zoomResetBtn').onclick = () => { cam.x = 0; cam.y = 0; setZoom(1); };
 document.getElementById('zoomFitBtn').onclick = fitGraph;
 
-// --- Live activity ticker ---
-function renderActivityTicker() {
+// --- Timeline & Activity ---
+function renderTimeline() {
+  const { maxSec, segments, handoffs } = computeTimelineSegments();
+  const curSec = posts[cursor - 1]?.sec ?? maxSec;
+  const playheadPct = Math.min(100, (curSec / maxSec) * 100);
+  const offset = posts[cursor - 1]?.offset || '+0s';
+  document.getElementById('tlStepText').textContent = isSimpleUi()
+    ? `At message #${cursor} (${offset})`
+    : `Playhead: #${cursor} (${offset})`;
+
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => ({ pct: f * 100, label: `+${fmtDur(f * maxSec)}` }));
+  const rowH = 40, laneIndex = new Map(members.map((m, i) => [m.id, i]));
+  const svgLines = handoffs.map(h => {
+    const y1 = (laneIndex.get(h.from) ?? 0) * rowH + rowH / 2, y2 = (laneIndex.get(h.to) ?? 0) * rowH + rowH / 2;
+    const xPct = (h.sec / maxSec) * 100;
+    return `<line x1="${xPct}%" y1="${y1}" x2="${xPct}%" y2="${y2}" stroke="${h.post.num > cursor ? 'var(--border)' : 'var(--muted)'}" stroke-width="1" stroke-dasharray="2,2" />`;
+  }).join('');
+
+  const lanesHtml = members.map(m => {
+    const segs = segments.get(m.id) || [];
+    const barsHtml = segs.map((s, idx) => {
+      const left = (s.fromSec / maxSec) * 100, width = Math.max(1.2, ((s.toSec - s.fromSec) / maxSec) * 100);
+      return `<div class="tl-bar${s.wakePost.num > cursor ? ' future' : ''}${s.isStall ? ' stall' : ''}" style="left:${left}%; width:${width}%;" data-member="${m.id}" data-idx="${idx}" data-post="${s.endPost ? s.endPost.num : s.wakePost.num}">${width > 10 ? fmtDur(s.toSec - s.fromSec) : ''}</div>`;
+    }).join('');
+    const postDots = posts.filter(p => p.from === m.id).map(p => `<div class="tl-dot ${p.num > cursor ? 'future' : ''}" style="left:${(p.sec / maxSec) * 100}%;" data-jump="${p.num}"></div>`).join('');
+    return `<div class="tl-lane"><div class="tl-label">${avatarHtml(m, true)}<span>${m.id}</span></div><div class="tl-track"><div class="tl-baseline"></div>${barsHtml}${postDots}</div></div>`;
+  }).join('');
+
+  const container = document.getElementById('timelineScroll');
+  container.innerHTML = `<div class="tl-axis">${ticks.map(t => `<span class="tl-tick" style="left:${t.pct}%;">${t.label}</span>`).join('')}</div><div class="tl-body"><svg class="tl-svg" width="100%" height="${members.length * rowH}">${svgLines}</svg><div class="tl-playhead" style="left:calc(var(--tl-label-w) + (100% - var(--tl-label-w)) * ${playheadPct / 100});"></div>${lanesHtml}</div>`;
+
+  container.querySelectorAll('.tl-bar').forEach(bar => {
+    const mId = bar.dataset.member, seg = (segments.get(mId) || [])[Number(bar.dataset.idx)];
+    bar.addEventListener('mousemove', (e) => {
+      if (!seg) return;
+      const dur = fmtDur(seg.toSec - seg.fromSec);
+      const body = seg.isDispatch
+        ? `${mId} ${tUi('sent message', 'posted')} #${seg.wakePost.num} (${seg.wakePost.time}): "${seg.wakePost.text.slice(0, 95)}…"`
+        : `${mId} worked for ${dur} after #${seg.wakePost.num} from ${seg.wakePost.from}${seg.endPost ? `, then replied in #${seg.endPost.num}` : tUi(' (still working)', ' (still active)')}.`;
+      showTooltip(e.clientX, e.clientY, `${mId} · ${dur}`, body);
+    });
+    bar.addEventListener('mouseleave', hideTooltip);
+    bar.addEventListener('click', () => { isLive = false; cursor = Number(bar.dataset.post); syncUI(); });
+  });
+  container.querySelectorAll('.tl-dot').forEach(dot => {
+    dot.addEventListener('click', (e) => { e.stopPropagation(); isLive = false; cursor = Number(dot.dataset.jump); syncUI(); });
+  });
+}
+
+function renderActivity() {
   const running = activities.filter(a => a.status === 'running');
   const ticker = document.getElementById('graphTicker'), tickerText = document.getElementById('tickerText');
-  if (!ticker || !tickerText) return;
   if (running.length) {
     const top = running[0], elapsed = Math.max(1, Math.round((Date.now() - top.startedAt) / 1000));
     const toolPart = isSimpleUi() ? `${formatToolLabel(top.tool)}: ` : '';
     tickerText.innerHTML = `<strong>${escHtml(top.agentId)}</strong> · <span class="mono" style="font-size:11px;">${escHtml(toolPart + top.cmd)}</span> · ${fmtDur(elapsed)}`;
-    const dot = ticker.querySelector('.pulse-dot');
-    if (dot) dot.style.background = 'var(--live)';
+    ticker.querySelector('.pulse-dot').style.background = 'var(--live)';
   } else {
-    tickerText.textContent = tUi('All AI helpers are ready', 'All agents standing by');
-    const dot = ticker.querySelector('.pulse-dot');
-    if (dot) dot.style.background = 'var(--dim)';
+    tickerText.textContent = tUi('All AI helpers are ready · Click to see what they are doing', 'All swarm agents standing by · Click to inspect tool stream');
+    ticker.querySelector('.pulse-dot').style.background = 'var(--dim)';
   }
+  document.getElementById('actCount').textContent = running.length || activities.length;
+  document.getElementById('actSummary').textContent = isSimpleUi()
+    ? `${running.length} working · ${activities.length} total actions`
+    : `${running.length} running · ${activities.length} total tool calls`;
+
+  const list = actOnlyRunning ? running : [...activities].reverse();
+  const inFlight = list.filter(a => a.status === 'running'), completed = list.filter(a => a.status !== 'running');
+  const formatActStatus = (st) => {
+    if (!isSimpleUi()) return st;
+    if (st === 'running') return 'Working now';
+    if (st === 'ok') return 'Done';
+    if (st === 'fallback') return 'Backup';
+    return st;
+  };
+  const cardHtml = (a) => {
+    const m = members.find(x => x.id === a.agentId);
+    const dur = a.status === 'running' ? Math.max(1, Math.round((Date.now() - a.startedAt) / 1000)) : a.durationSec;
+    const toolChip = formatToolLabel(a.tool);
+    const feedPart = a.postNum ? (isSimpleUi() ? ` · for message #${Number(a.postNum)}` : ` · feeds #${Number(a.postNum)}`) : '';
+    return `<div class="act-card ${a.status === 'running' ? 'running' : ''}"><div class="act-left">${avatarHtml(m)}<div style="min-width:0;"><div class="act-cmd">${escHtml(a.cmd)}</div><div class="act-sub">${escHtml(a.agentId)} · <span class="code-chip">${escHtml(toolChip)}</span>${feedPart}</div></div></div><div class="act-right"><span>${fmtDur(dur)}</span><span class="act-status ${escHtml(a.status)}">${escHtml(formatActStatus(a.status))}</span></div></div>`;
+  };
+  document.getElementById('actScroll').innerHTML =
+    (inFlight.length ? `<div><div class="act-group-title">${tUi(`Working Now (${inFlight.length})`, `Running Now (${inFlight.length})`)}</div>${inFlight.map(cardHtml).join('')}</div>` : '') +
+    (completed.length ? `<div><div class="act-group-title">${tUi(`Finished Actions (${completed.length})`, `Completed Tool Calls (${completed.length})`)}</div>${completed.map(cardHtml).join('')}</div>` : '');
 }
-setInterval(() => { if (document.visibilityState !== 'hidden' && activities.some(a => a.status === 'running')) renderActivityTicker(); }, 1000);
+setInterval(() => { if (document.visibilityState !== 'hidden' && activities.some(a => a.status === 'running')) renderActivity(); }, 1000);
 
 // --- Board, Members, Sync ---
 function formatInlineChips(text) {
@@ -2028,7 +2152,7 @@ function syncUI() {
       graphEmptyEl.innerHTML = `<strong>${escHtml(tUi('Nothing running in this project', 'No active agents or terminals'))}</strong><span>${escHtml(tUi('Start a preset from Team, or switch to another project above.', 'Launch a preset from the Team tab or pick another project above.'))}</span>`;
     }
   }
-  renderBoard(); renderMembers(); renderFiles(); renderActivityTicker();
+  renderBoard(); renderMembers(); renderTimeline(); renderActivity(); renderFiles();
 }
 
 function renderBoard() {
@@ -2375,17 +2499,30 @@ function switchTab(name) {
     renderSessionsSection();
     loadRecentSessions();
   }
+  if (name === 'activity') {
+    renderTimeline();
+    renderActivity();
+  }
   if (name === 'files') {
     renderFiles();
     refreshFilesForActiveProject();
   }
 }
-document.querySelectorAll('.tab').forEach(btn => { btn.onclick = () => switchTab(btn.dataset.tab); });
-const graphTickerEl = document.getElementById('graphTicker');
-if (graphTickerEl) {
-  graphTickerEl.style.cursor = 'default';
-  graphTickerEl.removeAttribute('title');
+function setActivitySubView(view) {
+  activitySubView = view === 'feed' ? 'feed' : 'timeline';
+  document.getElementById('activityTimelineBtn')?.classList.toggle('active', activitySubView === 'timeline');
+  document.getElementById('activityFeedBtn')?.classList.toggle('active', activitySubView === 'feed');
+  const timelinePanel = document.getElementById('activityTimelinePanel');
+  const feedPanel = document.getElementById('activityFeedPanel');
+  if (timelinePanel) timelinePanel.hidden = activitySubView !== 'timeline';
+  if (feedPanel) feedPanel.hidden = activitySubView !== 'feed';
+  if (activitySubView === 'timeline') renderTimeline();
+  else renderActivity();
 }
+document.getElementById('activityTimelineBtn')?.addEventListener('click', () => setActivitySubView('timeline'));
+document.getElementById('activityFeedBtn')?.addEventListener('click', () => setActivitySubView('feed'));
+document.querySelectorAll('.tab').forEach(btn => { btn.onclick = () => switchTab(btn.dataset.tab); });
+document.getElementById('graphTicker').onclick = () => switchTab('activity');
 document.getElementById('spcExpandBtn').onclick = (e) => {
   const card = document.getElementById('selectedPostCard');
   card.classList.toggle('expanded');
@@ -2852,6 +2989,21 @@ function wireComposer(inputElId, senderElId, btnElId, toggleElId, menuElId) {
 setDispatchToggleState(true);
 wireComposer('composerText', 'composerSender', 'sendPostBtn', 'composerDispatchToggle', 'composerMentionMenu');
 wireComposer('graphComposerText', 'graphComposerSender', 'graphSendPostBtn', 'graphDispatchToggle', 'graphMentionMenu');
+document.getElementById('actFilterBtn').onclick = (e) => {
+  actOnlyRunning = !actOnlyRunning;
+  e.target.textContent = actOnlyRunning
+    ? tUi('Showing: Working Only', 'Showing: Running Only')
+    : tUi('Showing: Everything', 'Showing: All Events');
+  renderActivity();
+};
+document.getElementById('simToolBtn').onclick = () => {
+  const activeAgent = members[Math.floor(Math.random() * members.length)];
+  const sample = [['fs.read', 'inspect package.json & tsconfig.json'], ['git.diff', 'git diff --stat HEAD~1'], ['mcp.query', 'verify schema constraints via MCP'], ['test.run', 'vitest run src/routes/orders.spec.ts']];
+  const [tool, cmd] = sample[Math.floor(Math.random() * sample.length)];
+  const entry = { id: `act-${Date.now()}`, agentId: activeAgent.id, tool, cmd, status: 'running', durationSec: 0, postNum: null, startedAt: Date.now() };
+  activities.unshift(entry); renderActivity();
+  setTimeout(() => { entry.status = 'ok'; entry.durationSec = Math.max(1, Math.round((Date.now() - entry.startedAt) / 1000)); renderActivity(); }, 4500);
+};
 // Icon picker & CLI profile presets in + Custom Agent modal
 const picker = document.getElementById('iconPicker');
 function setSelectedIcon(key) {
@@ -4249,7 +4401,7 @@ window.addEventListener('message', (event) => {
     const idx = activities.findIndex(a => a.id === msg.activity.id);
     if (idx >= 0) activities[idx] = { ...activities[idx], ...msg.activity };
     else activities.unshift({ startedAt: Date.now(), ...msg.activity });
-    renderActivityTicker();
+    renderActivity();
   }
 });
 
@@ -5809,7 +5961,7 @@ function handleIncomingServerEvent(data, eventName) {
       const idx = activities.findIndex(a => a.id === act.id);
       if (idx >= 0) activities[idx] = { ...activities[idx], ...act };
       else activities.unshift({ startedAt: Date.now(), ...act });
-      renderActivityTicker();
+      renderActivity();
     }
     return;
   }
@@ -6120,6 +6272,7 @@ function applyUiLanguageMode(nextMode) {
     board: ['Messages', 'Board'],
     members: ['Team', 'Members'],
     graph: ['Map', 'Graph'],
+    activity: ['Doing Now', 'Activity'],
     files: ['Changed Files', 'Files']
   };
   Object.entries(tabMap).forEach(([viewName, [sTxt, dTxt]]) => {
@@ -6152,6 +6305,7 @@ function applyUiLanguageMode(nextMode) {
   }
 
   setAttr('graphTicker', 'title', 'Open Doing Now tab', 'Open Activity tab');
+  setText('graphTickerAction', 'Doing Now →', 'Activity →');
   setText('zoomFitBtn', 'Fit All', 'Fit');
   setAttr('zoomFitBtn', 'title', 'Fit all AIs on screen', 'Fit all agents');
   setText('legendDirect', '→ Message to one AI (thicker = more)', '→ @mention, width = count');
@@ -6165,7 +6319,13 @@ function applyUiLanguageMode(nextMode) {
   setAttr('graphComposerText', 'placeholder', 'Write a message or @name an AI...', 'Post to board with @handle or @all...');
   setText('graphSendPostBtn', 'Send', 'Send');
 
-  // Files
+  // Timeline, Activity, Files
+  setText('timelineHeaderText', 'Who worked when and who passed jobs · Click any bar or dot to jump there', 'Parallel work spans & @mention handoffs · Click any bar or dot to scrub replay');
+  const actBtn = document.getElementById('actFilterBtn');
+  if (actBtn) {
+    actBtn.textContent = actOnlyRunning ? tUi('Showing: Working Now', 'Showing: Running Only') : tUi('Showing: All Updates', 'Showing: All Events');
+  }
+  setText('simToolBtn', '+ Test Live Update', '+ Simulate Live Tool');
   setText('filesFilterAll', 'All Changed Files', 'All Changed Files');
   setText('filesFilterCollisionsLabel', 'Same File Clashes', 'Collisions Only');
   setAttr('filesSearch', 'placeholder', 'Filter by file, version, or AI', 'Filter by path, branch, or agent');
