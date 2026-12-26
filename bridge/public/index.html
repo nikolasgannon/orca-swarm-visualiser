@@ -1007,8 +1007,8 @@
     <section id="view-activity" class="view">
       <div class="activity-subtabs">
         <div class="seg-toggle" role="tablist" aria-label="Activity view">
-          <button type="button" id="activityTimelineBtn" class="seg-btn active">Timeline</button>
-          <button type="button" id="activityFeedBtn" class="seg-btn">Activity</button>
+          <button type="button" role="tab" aria-selected="true" aria-controls="activityTimelinePanel" id="activityTimelineBtn" class="seg-btn active">Timeline</button>
+          <button type="button" role="tab" aria-selected="false" aria-controls="activityFeedPanel" id="activityFeedBtn" class="seg-btn">Activity</button>
         </div>
       </div>
       <div id="activityTimelinePanel" class="activity-panel">
@@ -1035,8 +1035,8 @@
       <div class="files-toolbar">
         <div class="files-toolbar-left">
           <div class="seg-toggle" role="tablist" aria-label="File filter">
-            <button type="button" id="filesFilterAll" class="seg-btn active">All Changed Files</button>
-            <button type="button" id="filesFilterCollisions" class="seg-btn"><span id="filesFilterCollisionsLabel">Collisions Only</span> <span id="filesCollisionToggleCount" class="tab-count">0</span></button>
+            <button type="button" role="tab" aria-selected="true" aria-controls="filesGrid" id="filesFilterAll" class="seg-btn active">All Changed Files</button>
+            <button type="button" role="tab" aria-selected="false" aria-controls="filesGrid" id="filesFilterCollisions" class="seg-btn"><span id="filesFilterCollisionsLabel">Collisions Only</span> <span id="filesCollisionToggleCount" class="tab-count">0</span></button>
           </div>
           <div class="search-box" style="max-width:320px;">
             <span style="color:var(--dim);">⌕</span>
@@ -2008,10 +2008,14 @@ function renderTimeline() {
     const segs = segments.get(m.id) || [];
     const barsHtml = segs.map((s, idx) => {
       const left = (s.fromSec / maxSec) * 100, width = Math.max(1.2, ((s.toSec - s.fromSec) / maxSec) * 100);
-      return `<div class="tl-bar${s.wakePost.num > cursor ? ' future' : ''}${s.isStall ? ' stall' : ''}" style="left:${left}%; width:${width}%;" data-member="${m.id}" data-idx="${idx}" data-post="${s.endPost ? s.endPost.num : s.wakePost.num}">${width > 10 ? fmtDur(s.toSec - s.fromSec) : ''}</div>`;
+      const postNum = Number(s.endPost ? s.endPost.num : s.wakePost.num) || 0;
+      return `<div class="tl-bar${s.wakePost.num > cursor ? ' future' : ''}${s.isStall ? ' stall' : ''}" style="left:${left}%; width:${width}%;" data-member="${escHtml(m.id)}" data-idx="${idx}" data-post="${postNum}">${width > 10 ? fmtDur(s.toSec - s.fromSec) : ''}</div>`;
     }).join('');
-    const postDots = posts.filter(p => p.from === m.id).map(p => `<div class="tl-dot ${p.num > cursor ? 'future' : ''}" style="left:${(p.sec / maxSec) * 100}%;" data-jump="${p.num}"></div>`).join('');
-    return `<div class="tl-lane"><div class="tl-label">${avatarHtml(m, true)}<span>${m.id}</span></div><div class="tl-track"><div class="tl-baseline"></div>${barsHtml}${postDots}</div></div>`;
+    const postDots = posts.filter(p => p.from === m.id).map(p => {
+      const jumpNum = Number(p.num) || 0;
+      return `<div class="tl-dot ${p.num > cursor ? 'future' : ''}" style="left:${(p.sec / maxSec) * 100}%;" data-jump="${jumpNum}"></div>`;
+    }).join('');
+    return `<div class="tl-lane"><div class="tl-label">${avatarHtml(m, true)}<span>${escHtml(m.id)}</span></div><div class="tl-track"><div class="tl-baseline"></div>${barsHtml}${postDots}</div></div>`;
   }).join('');
 
   const container = document.getElementById('timelineScroll');
@@ -2028,10 +2032,10 @@ function renderTimeline() {
       showTooltip(e.clientX, e.clientY, `${mId} · ${dur}`, body);
     });
     bar.addEventListener('mouseleave', hideTooltip);
-    bar.addEventListener('click', () => { isLive = false; cursor = Number(bar.dataset.post); syncUI(); });
+    bar.addEventListener('click', () => setUserCursor(Number(bar.dataset.post), { keepPaused: true }));
   });
   container.querySelectorAll('.tl-dot').forEach(dot => {
-    dot.addEventListener('click', (e) => { e.stopPropagation(); isLive = false; cursor = Number(dot.dataset.jump); syncUI(); });
+    dot.addEventListener('click', (e) => { e.stopPropagation(); setUserCursor(Number(dot.dataset.jump), { keepPaused: true }); });
   });
 }
 
@@ -2182,7 +2186,7 @@ function renderBoard() {
       : `<span class="post-sender">${escHtml(p.from)}</span> <span class="post-recips">→ ${escHtml(p.to.join(' '))}</span>`;
     return `<div class="post-row ${p.num === cursor ? 'selected' : ''}" data-num="${Number(p.num)}">${avatarHtml(sender)}<div class="post-content"><div class="post-top"><div class="post-route">${routeHtml}</div><div style="display:flex; align-items:center; gap:8px;"><span class="post-time">#${Number(p.num)} · ${escHtml(p.time)}</span><button type="button" class="mini-btn steer-post-btn" data-member="${escHtml(p.from)}">${escHtml(btnLbl)}</button></div></div><div class="post-text">${formatInlineChips(p.text)}</div></div></div>`;
   }).join('');
-  feed.querySelectorAll('.post-row').forEach(el => { el.onclick = () => { isLive = false; cursor = Number(el.dataset.num); syncUI(); }; });
+  feed.querySelectorAll('.post-row').forEach(el => { el.onclick = () => setUserCursor(Number(el.dataset.num), { keepPaused: true }); });
   feed.querySelectorAll('.steer-post-btn').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -2510,8 +2514,12 @@ function switchTab(name) {
 }
 function setActivitySubView(view) {
   activitySubView = view === 'feed' ? 'feed' : 'timeline';
-  document.getElementById('activityTimelineBtn')?.classList.toggle('active', activitySubView === 'timeline');
-  document.getElementById('activityFeedBtn')?.classList.toggle('active', activitySubView === 'feed');
+  const tlBtn = document.getElementById('activityTimelineBtn');
+  const feedBtn = document.getElementById('activityFeedBtn');
+  tlBtn?.classList.toggle('active', activitySubView === 'timeline');
+  tlBtn?.setAttribute('aria-selected', String(activitySubView === 'timeline'));
+  feedBtn?.classList.toggle('active', activitySubView === 'feed');
+  feedBtn?.setAttribute('aria-selected', String(activitySubView === 'feed'));
   const timelinePanel = document.getElementById('activityTimelinePanel');
   const feedPanel = document.getElementById('activityFeedPanel');
   if (timelinePanel) timelinePanel.hidden = activitySubView !== 'timeline';
@@ -2647,20 +2655,29 @@ window.addEventListener('click', (e) => {
 wireMenu('pacingBtn', 'pacingMenu', (val, lbl) => { pacing = val; document.getElementById('pacingLabel').textContent = lbl; });
 wireMenu('speedBtn', 'speedMenu', (val, lbl) => { speed = Number(val); document.getElementById('speedLabel').textContent = lbl; });
 
-function setUserCursor(value) {
+function setUserCursor(value, { keepPaused = false } = {}) {
   const maxCursor = Math.max(1, posts.length);
   const next = Math.min(maxCursor, Math.max(1, Number(value) || 1));
   cursor = next;
-  isLive = cursor >= maxCursor;
   isPlaying = false;
-  if (playTimer) clearTimeout(playTimer);
+  if (playTimer) {
+    clearTimeout(playTimer);
+    playTimer = null;
+  }
+  if (keepPaused) {
+    isLive = false;
+    showReplayBar = true;
+  } else {
+    isLive = cursor >= maxCursor;
+    if (isLive) showReplayBar = replayBarPinned;
+  }
   const playBtn = document.getElementById('playBtn');
   if (playBtn) playBtn.textContent = '▶';
   syncUI();
 }
 document.getElementById('scrubber').oninput = (e) => setUserCursor(e.target.value);
-document.getElementById('stepFirst').onclick = () => { isLive = false; showReplayBar = true; setUserCursor(1); };
-document.getElementById('stepBack').onclick = () => { isLive = false; showReplayBar = true; setUserCursor(Math.max(1, cursor - 1)); };
+document.getElementById('stepFirst').onclick = () => setUserCursor(1, { keepPaused: true });
+document.getElementById('stepBack').onclick = () => setUserCursor(Math.max(1, cursor - 1), { keepPaused: true });
 document.getElementById('stepFwd').onclick = () => setUserCursor(Math.min(posts.length, cursor + 1));
 const goLive = () => {
   isLive = true;
@@ -4843,14 +4860,22 @@ function renderFiles() {
 
 document.getElementById('filesFilterAll')?.addEventListener('click', () => {
   filesFilterMode = 'all';
-  document.getElementById('filesFilterAll')?.classList.add('active');
-  document.getElementById('filesFilterCollisions')?.classList.remove('active');
+  const allBtn = document.getElementById('filesFilterAll');
+  const colBtn = document.getElementById('filesFilterCollisions');
+  allBtn?.classList.add('active');
+  allBtn?.setAttribute('aria-selected', 'true');
+  colBtn?.classList.remove('active');
+  colBtn?.setAttribute('aria-selected', 'false');
   renderFiles();
 });
 document.getElementById('filesFilterCollisions')?.addEventListener('click', () => {
   filesFilterMode = 'collisions';
-  document.getElementById('filesFilterCollisions')?.classList.add('active');
-  document.getElementById('filesFilterAll')?.classList.remove('active');
+  const allBtn = document.getElementById('filesFilterAll');
+  const colBtn = document.getElementById('filesFilterCollisions');
+  colBtn?.classList.add('active');
+  colBtn?.setAttribute('aria-selected', 'true');
+  allBtn?.classList.remove('active');
+  allBtn?.setAttribute('aria-selected', 'false');
   renderFiles();
 });
 document.getElementById('filesSearch')?.addEventListener('input', renderFiles);
@@ -5875,7 +5900,7 @@ function handleIncomingServerEvent(data, eventName) {
   const kind = eventName || data.type;
   if (document.visibilityState === 'hidden') return;
 
-  if (kind === 'snapshot') {
+  if (kind === 'snapshot' || kind === 'orca_update') {
     lastSnapshotRefreshAt = Date.now();
     if (data.orcaStatus) latestOrcaStatus = data.orcaStatus;
     if (Array.isArray(data.worktrees)) latestOrcaWorktrees = data.worktrees;
@@ -5884,24 +5909,11 @@ function handleIncomingServerEvent(data, eventName) {
       renderCustomModelOptions();
     }
     updateActiveOrcaFields(data);
-    if (Array.isArray(data.members)) webhookBucket.members = data.members;
-    if (Array.isArray(data.posts)) webhookBucket.posts = data.posts;
-    if (Array.isArray(data.activities)) webhookBucket.activities = data.activities;
-    if (Array.isArray(data.orcaProjects)) ingestOrcaProjects(data.orcaProjects);
-    updateLiveBadge();
-    if (document.getElementById('view-files')?.classList.contains('active')) refreshFilesForActiveProject();
-    return;
-  }
-
-  if (kind === 'orca_update') {
-    lastSnapshotRefreshAt = Date.now();
-    if (data.orcaStatus) latestOrcaStatus = data.orcaStatus;
-    if (Array.isArray(data.worktrees)) latestOrcaWorktrees = data.worktrees;
-    if (Array.isArray(data.terminals)) {
-      latestOrcaTerminals = data.terminals;
-      renderCustomModelOptions();
+    if (kind === 'snapshot') {
+      if (Array.isArray(data.members)) webhookBucket.members = data.members;
+      if (Array.isArray(data.posts)) webhookBucket.posts = data.posts;
+      if (Array.isArray(data.activities)) webhookBucket.activities = data.activities;
     }
-    updateActiveOrcaFields(data);
     if (Array.isArray(data.orcaProjects)) ingestOrcaProjects(data.orcaProjects);
     updateLiveBadge();
     if (document.getElementById('view-files')?.classList.contains('active')) refreshFilesForActiveProject();
@@ -5917,6 +5929,9 @@ function handleIncomingServerEvent(data, eventName) {
     latestOrcaStatus = data;
     if (!data.available) {
       orcaBuckets.clear();
+      projectFilesCache.clear();
+      worktreeFiles = {};
+      fileCollisions = [];
       latestOrcaWorktrees = [];
       latestOrcaTerminals = [];
       renderCustomModelOptions();
@@ -6175,41 +6190,85 @@ function connectLiveStream() {
     return;
   }
 
-  let evtSource = null;
-  const openEventSource = () => {
-    if (evtSource || document.visibilityState === 'hidden') return;
-    try {
-      evtSource = new EventSource('/events');
-      evtSource.onopen = () => {
-        console.log('[Swarm ADE] SSE connected to /events');
-      };
-      ['snapshot', 'orca_update', 'orca_update_ping', 'orca_status', 'post', 'member', 'activity', 'title', 'project', 'agent.status.changed', 'workspace.created', 'workspace.removed', 'workspace.changed'].forEach(evName => {
-        evtSource.addEventListener(evName, (e) => {
-          try {
-            handleIncomingServerEvent(JSON.parse(e.data), evName);
-          } catch (err) {
-            console.warn(`[Swarm ADE] SSE parse error (${evName}):`, err);
-          }
-        });
-      });
-      evtSource.onmessage = (e) => {
-        try {
-          handleIncomingServerEvent(JSON.parse(e.data));
-        } catch (err) {
-          console.warn('[Swarm ADE] SSE JSON parse error:', err);
-        }
-      };
-      evtSource.onerror = () => {
-        // EventSource auto-reconnects
-      };
-    } catch (e) {
-      console.warn('[Swarm ADE] EventSource initialization failed:', e);
-    }
-  };
+  let sseAbort = null;
+  let sseReconnectTimer = null;
+  let sseAuthRejected = false;
   const closeEventSource = () => {
-    if (!evtSource) return;
-    try { evtSource.close(); } catch {}
-    evtSource = null;
+    if (sseReconnectTimer) {
+      clearTimeout(sseReconnectTimer);
+      sseReconnectTimer = null;
+    }
+    if (!sseAbort) return;
+    try { sseAbort.abort(); } catch {}
+    sseAbort = null;
+  };
+  const scheduleSseReconnect = () => {
+    if (sseAuthRejected || sseReconnectTimer || document.visibilityState === 'hidden') return;
+    sseReconnectTimer = setTimeout(() => {
+      sseReconnectTimer = null;
+      openEventSource();
+    }, 3000);
+  };
+  const openEventSource = async () => {
+    const token = getBridgeToken();
+    if (!token || sseAbort || sseAuthRejected || document.visibilityState === 'hidden') return;
+    const controller = new AbortController();
+    sseAbort = controller;
+    try {
+      const resp = await fetch('/events', {
+        method: 'GET',
+        headers: {
+          Accept: 'text/event-stream',
+          Authorization: `Bearer ${token}`,
+          'X-Orca-Swarm-Token': token
+        },
+        signal: controller.signal
+      });
+      if (resp.status === 401 || resp.status === 403) {
+        sseAuthRejected = true;
+        console.warn('[Swarm ADE] SSE authentication rejected:', resp.status);
+        return;
+      }
+      if (!resp.ok || !resp.body) {
+        throw new Error(`SSE HTTP ${resp.status}`);
+      }
+      console.log('[Swarm ADE] Authenticated SSE connected to /events');
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        buffer = buffer.replace(/\r\n/g, '\n');
+        let sepIdx;
+        while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+          const block = buffer.slice(0, sepIdx);
+          buffer = buffer.slice(sepIdx + 2);
+          if (!block.trim()) continue;
+          let eventName = '';
+          const dataLines = [];
+          for (const line of block.split('\n')) {
+            if (!line || line.startsWith(':')) continue;
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''));
+          }
+          if (!dataLines.length) continue;
+          try {
+            handleIncomingServerEvent(JSON.parse(dataLines.join('\n')), eventName || undefined);
+          } catch (err) {
+            console.warn(`[Swarm ADE] SSE parse error (${eventName || 'message'}):`, err);
+          }
+        }
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.warn('[Swarm ADE] SSE connection dropped:', err);
+      }
+    } finally {
+      if (sseAbort === controller) sseAbort = null;
+      if (!controller.signal.aborted && !sseAuthRejected) scheduleSseReconnect();
+    }
   };
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
@@ -6320,6 +6379,8 @@ function applyUiLanguageMode(nextMode) {
   setText('graphSendPostBtn', 'Send', 'Send');
 
   // Timeline, Activity, Files
+  setText('activityTimelineBtn', 'When Things Happened', 'Timeline');
+  setText('activityFeedBtn', 'Live Steps', 'Activity');
   setText('timelineHeaderText', 'Who worked when and who passed jobs · Click any bar or dot to jump there', 'Parallel work spans & @mention handoffs · Click any bar or dot to scrub replay');
   const actBtn = document.getElementById('actFilterBtn');
   if (actBtn) {

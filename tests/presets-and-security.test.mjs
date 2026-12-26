@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BRIDGE_TOKEN,
   PresetValidationError,
+  buildBoundedFilesPayload,
   buildStandaloneLaunchSpec,
   createServer,
   getLastLaunchedPresetId,
@@ -17,6 +18,7 @@ import {
   saveUserPreset,
   setLastLaunchedPresetId,
   tokenizeAndValidateExtraArgs,
+  validateOpenDiffTargetPath,
   validatePresetEffort,
   validateProviderBaseUrl,
   validateProviderEnvVar
@@ -535,4 +537,64 @@ test('bridge auth gates GET /, /api/snapshot, /events, and POST routes without l
   assert.equal(authShutdown.status, 200);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(shutdownCalled, true);
+});
+
+test('buildBoundedFilesPayload preserves true counts under truncation and enforces byte cap', () => {
+  const mkFiles = (prefix, count) =>
+    Array.from({ length: count }, (_, i) => ({
+      path: `src/${prefix}/feature-${i}-${'x'.repeat(80)}.js`,
+      status: 'M',
+      added: 3,
+      deleted: 1
+    }));
+
+  const rawEntries = [
+    { wtId: 'wt-1', branch: 'main', files: mkFiles('a', 60) },
+    { wtId: 'wt-2', branch: 'feat', files: mkFiles('b', 60) }
+  ];
+
+  // Medium cap forces array slicing while keeping true full totals
+  const bounded = buildBoundedFilesPayload({ id: 'orca:test' }, rawEntries, 4096);
+  assert.equal(bounded.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded), 'utf8') <= 4096);
+  assert.equal(bounded.counts.totalFiles, 120);
+  assert.equal(bounded.counts.worktrees['wt-1'].changedFilesCount, 60);
+  assert.equal(bounded.counts.worktrees['wt-2'].changedFilesCount, 60);
+
+  // Tight cap drops file lists while keeping counts; ultra-tight cap falls back to {}
+  const tight = buildBoundedFilesPayload({ id: 'orca:test' }, rawEntries, 300);
+  assert.equal(tight.truncated, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(tight), 'utf8') <= 300);
+  assert.deepEqual(tight.worktreeFiles, { 'wt-1': [], 'wt-2': [] });
+  assert.equal(tight.counts.totalFiles, 120);
+
+  const tiny = buildBoundedFilesPayload({ id: 'orca:test' }, rawEntries, 210);
+  assert.equal(tiny.truncated, true);
+  assert.deepEqual(tiny.worktreeFiles, {});
+  assert.equal(tiny.counts.totalFiles, 120);
+});
+
+test('validateOpenDiffTargetPath rejects dangling symlinks and escaping parent symlinks', () => {
+  const tmpWt = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-swarm-diff-wt-'));
+  const tmpOutside = fs.mkdtempSync(path.join(os.tmpdir(), 'orca-swarm-diff-out-'));
+  try {
+    fs.writeFileSync(path.join(tmpWt, 'ok.txt'), 'hello');
+    fs.symlinkSync(path.join(tmpOutside, 'missing-target.txt'), path.join(tmpWt, 'dangling.txt'));
+    fs.symlinkSync(tmpOutside, path.join(tmpWt, 'escape-dir'));
+
+    assert.equal(validateOpenDiffTargetPath(tmpWt, 'ok.txt').ok, true);
+    assert.equal(validateOpenDiffTargetPath(tmpWt, 'dangling.txt').ok, false);
+    assert.equal(validateOpenDiffTargetPath(tmpWt, 'escape-dir/file.txt').ok, false);
+  } finally {
+    fs.rmSync(tmpWt, { recursive: true, force: true });
+    fs.rmSync(tmpOutside, { recursive: true, force: true });
+  }
+});
+
+test('index.html escapes timeline member IDs and removes unauthenticated EventSource', () => {
+  const htmlSrc = fs.readFileSync(path.join(REPO_ROOT, 'bridge', 'public', 'index.html'), 'utf8');
+  assert.match(htmlSrc, /data-member="\$\{escHtml\(m\.id\)\}"/);
+  assert.match(htmlSrc, /<span>\$\{escHtml\(m\.id\)\}<\/span>/);
+  assert.doesNotMatch(htmlSrc, /new EventSource\s*\(\s*['"]\/events['"]/);
+  assert.match(htmlSrc, /Authorization:\s*`Bearer \$\{token\}`/);
 });

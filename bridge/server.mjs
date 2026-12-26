@@ -1278,25 +1278,10 @@ function registerOrUpdateMember(m) {
   return memberObj;
 }
 
-function trimProjectForCompact(proj, { maxFiles = 80, maxPosts = 100, maxActivities = 100, maxMembers = 100 } = {}) {
+function trimProjectForCompact(proj, { maxPosts = 100, maxActivities = 100, maxMembers = 100 } = {}) {
   if (!proj || typeof proj !== 'object') return proj;
-  const trimmedFiles = {};
-  if (proj.worktreeFiles && typeof proj.worktreeFiles === 'object') {
-    for (const [wtId, info] of Object.entries(proj.worktreeFiles)) {
-      if (info && typeof info === 'object' && Array.isArray(info.files)) {
-        trimmedFiles[wtId] = {
-          ...info,
-          files: info.files.slice(0, maxFiles),
-          truncated: info.files.length > maxFiles || Boolean(info.truncated)
-        };
-      } else {
-        trimmedFiles[wtId] = info;
-      }
-    }
-  }
   return {
     ...proj,
-    worktreeFiles: trimmedFiles,
     members: Array.isArray(proj.members)
       ? proj.members.slice(0, maxMembers).map(m => ({
           ...m,
@@ -1399,8 +1384,8 @@ function getSnapshot({ compact = false, aggressive = false } = {}) {
       trimProjectForCompact(
         proj,
         aggressive
-          ? { maxFiles: 20, maxPosts: 30, maxActivities: 30, maxMembers: 50 }
-          : { maxFiles: 80, maxPosts: 100, maxActivities: 100, maxMembers: 100 }
+          ? { maxPosts: 30, maxActivities: 30, maxMembers: 50 }
+          : { maxPosts: 100, maxActivities: 100, maxMembers: 100 }
       )
     )
   };
@@ -2881,14 +2866,19 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       totalFiles: totalChangedFilesCount
     } = aggregateWorktreeFiles(fileEntries);
 
+    function isWorktreeLiveActive(w, wtTerms) {
+      const agents = Array.isArray(w.agents) ? w.agents : [];
+      const hasActiveAgent = agents.some(ag => ['active', 'blocked'].includes(mapOrcaState(ag.state || ag.mainAgent?.state)));
+      return wtTerms.length > 0 || hasActiveAgent || isWorkingWorktreeStatus(w);
+    }
+
     let liveWorktreeCount = 0;
     let liveTerminalCount = 0;
     for (const w of orderedWts) {
       const wtId = w.worktreeId || w.id || w.path;
       const wtTerms = termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || [];
-      const wtAgents = w.agents;
       liveTerminalCount += wtTerms.length;
-      if (wtTerms.length > 0 || wtAgents.length > 0 || isWorkingWorktreeStatus(w)) {
+      if (isWorktreeLiveActive(w, wtTerms)) {
         liveWorktreeCount += 1;
       }
     }
@@ -2977,8 +2967,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       // Determine parent node for this worktree
       const parentWtHandle = (w.parentWorktreeId && wtHandleById.get(w.parentWorktreeId)) || rootHandle;
       let wtNodeHandle = parentWtHandle;
-      const hasActiveAgent = agents.some(ag => ['active', 'blocked'].includes(mapOrcaState(ag.state || ag.mainAgent?.state)));
-      const wtIsActive = wtTerms.length > 0 || hasActiveAgent || isWorkingWorktreeStatus(w);
+      const wtIsActive = isWorktreeLiveActive(w, wtTerms);
 
       // Only show worktrees that actually have live activity. Idle/closed worktrees stay out of the live map and team.
       if (wtIsActive) {
@@ -3165,9 +3154,8 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
   return built;
 }
 
-async function refreshProjectGitFiles(proj, { maxFiles = Infinity } = {}) {
-  const empty = { worktreeFiles: {}, fileCollisions: [], totalFiles: 0, collisionCount: 0, memberCounts: {}, truncated: false };
-  if (!proj || !proj.rawId) return empty;
+async function scanProjectGitFiles(proj) {
+  if (!proj || !proj.rawId) return [];
   const wtListById = new Map();
   for (const w of worktrees) {
     if (w?.id) wtListById.set(w.id, w);
@@ -3196,43 +3184,61 @@ async function refreshProjectGitFiles(proj, { maxFiles = Infinity } = {}) {
   await Promise.all(matching.map(async m => {
     filesByWt.set(m.wtId, await scanWorktreeGitFiles(m.path, m.workspaceKind));
   }));
-  let truncated = false;
-  const entries = matching.map(m => {
-    const files = filesByWt.get(m.wtId) || [];
-    if (files.length > maxFiles) truncated = true;
-    return { wtId: m.wtId, branch: m.branch || 'worktree', files: files.slice(0, maxFiles) };
-  });
-  const agg = aggregateWorktreeFiles(entries);
-  const memberCounts = {};
-  for (const [wtId, files] of Object.entries(agg.worktreeFiles)) {
-    memberCounts[wtId] = {
-      changedFilesCount: files.length,
-      collisionCount: agg.collisionCounts.get(wtId) || 0
-    };
-  }
-  return {
-    worktreeFiles: agg.worktreeFiles,
-    fileCollisions: agg.fileCollisions,
-    totalFiles: agg.totalFiles,
-    collisionCount: agg.fileCollisions.length,
-    memberCounts,
-    truncated
-  };
+  return matching.map(m => ({
+    wtId: m.wtId,
+    branch: m.branch || 'worktree',
+    files: filesByWt.get(m.wtId) || []
+  }));
 }
 
-function buildFilesPayload(proj, files) {
-  return {
+export function buildBoundedFilesPayload(proj, rawEntries, byteLimit = FILES_RESPONSE_BYTE_LIMIT) {
+  const entries = Array.isArray(rawEntries) ? rawEntries : [];
+  const fullAgg = aggregateWorktreeFiles(entries);
+  const memberCounts = {};
+  for (const [wtId, files] of Object.entries(fullAgg.worktreeFiles)) {
+    memberCounts[wtId] = {
+      changedFilesCount: files.length,
+      collisionCount: fullAgg.collisionCounts.get(wtId) || 0
+    };
+  }
+  const counts = {
+    totalFiles: fullAgg.totalFiles,
+    totalCollisions: fullAgg.fileCollisions.length,
+    worktrees: memberCounts
+  };
+  const makePayload = (worktreeFiles, fileCollisions, truncated) => ({
     ok: true,
     projectId: proj ? proj.id : null,
-    worktreeFiles: files ? files.worktreeFiles : {},
-    fileCollisions: files ? files.fileCollisions : [],
-    counts: files ? {
-      totalFiles: files.totalFiles,
-      totalCollisions: files.collisionCount,
-      worktrees: files.memberCounts
-    } : { totalFiles: 0, totalCollisions: 0, worktrees: {} },
-    ...(files?.truncated ? { truncated: true } : {})
-  };
+    worktreeFiles,
+    fileCollisions,
+    counts,
+    ...(truncated ? { truncated: true } : {})
+  });
+
+  let payload = makePayload(fullAgg.worktreeFiles, fullAgg.fileCollisions, false);
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= byteLimit) {
+    return payload;
+  }
+
+  for (const maxFiles of [150, 60, 25, 10, 0]) {
+    const slicedWorktreeFiles = {};
+    for (const [wtId, files] of Object.entries(fullAgg.worktreeFiles)) {
+      slicedWorktreeFiles[wtId] = files.slice(0, maxFiles);
+    }
+    payload = makePayload(slicedWorktreeFiles, fullAgg.fileCollisions, true);
+    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= byteLimit) {
+      return payload;
+    }
+  }
+
+  for (const maxCollisions of [50, 10, 0]) {
+    payload = makePayload({}, fullAgg.fileCollisions.slice(0, maxCollisions), true);
+    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= byteLimit) {
+      return payload;
+    }
+  }
+
+  return makePayload({}, [], true);
 }
 
 let pollInFlight = false;
@@ -3567,6 +3573,55 @@ function hasValidBridgeToken(req) {
   return crypto.timingSafeEqual(a, b);
 }
 
+export function validateOpenDiffTargetPath(resolvedWt, filePath) {
+  if (path.isAbsolute(filePath) || /^[/\\]/.test(filePath) || filePath.split(/[/\\]/).includes('..')) {
+    return { ok: false, error: 'filePath must be a safe relative path inside worktreePath' };
+  }
+
+  const resolvedFilePath = path.resolve(resolvedWt, filePath);
+  const rel = path.relative(resolvedWt, resolvedFilePath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, error: 'filePath escapes worktreePath' };
+  }
+
+  try {
+    const realWt = fs.realpathSync(resolvedWt);
+    let fileExistsAsLinkOrNode = false;
+    try {
+      fs.lstatSync(resolvedFilePath);
+      fileExistsAsLinkOrNode = true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (fileExistsAsLinkOrNode) {
+      let realFile;
+      try {
+        realFile = fs.realpathSync(resolvedFilePath);
+      } catch {
+        return { ok: false, error: 'filePath symlink target is missing or escapes worktreePath' };
+      }
+      const realRel = path.relative(realWt, realFile);
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        return { ok: false, error: 'filePath escapes worktreePath via symlink' };
+      }
+    } else {
+      let checkDir = path.dirname(resolvedFilePath);
+      while (!fs.existsSync(checkDir) && checkDir !== path.dirname(checkDir)) {
+        checkDir = path.dirname(checkDir);
+      }
+      const realParent = fs.realpathSync(checkDir);
+      const parentRel = path.relative(realWt, realParent);
+      if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
+        return { ok: false, error: 'filePath escapes worktreePath via symlink' };
+      }
+    }
+  } catch {
+    return { ok: false, error: 'Unable to verify filePath inside worktreePath' };
+  }
+
+  return { ok: true, resolvedFilePath };
+}
+
 // HTTP Request Handler
 async function handleRequest(req, res, { onShutdown } = {}) {
   applySecurityHeaders(res);
@@ -3680,10 +3735,10 @@ async function handleRequest(req, res, { onShutdown } = {}) {
 
     sseClientCleanups.set(res, cleanupSseClient);
 
-    // Send immediate initial snapshot
-    const snapshot = getSnapshot();
+    // Send immediate initial snapshot (compacted when over threshold)
+    const { json: snapshotJson } = buildSnapshotPayload();
     try {
-      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      res.write(`event: snapshot\ndata: ${snapshotJson}\n\n`);
     } catch {
       cleanupSseClient();
       return;
@@ -3879,18 +3934,8 @@ async function handleRequest(req, res, { onShutdown } = {}) {
     } else {
       proj = orcaProjects[0] || null;
     }
-    let files = proj ? await refreshProjectGitFiles(proj) : null;
-    let payload = buildFilesPayload(proj, files);
-    let json = JSON.stringify(payload);
-    if (Buffer.byteLength(json, 'utf8') > FILES_RESPONSE_BYTE_LIMIT && proj) {
-      for (const maxFiles of [150, 60, 25, 10, 0]) {
-        files = await refreshProjectGitFiles(proj, { maxFiles });
-        payload = buildFilesPayload(proj, files);
-        json = JSON.stringify(payload);
-        if (Buffer.byteLength(json, 'utf8') <= FILES_RESPONSE_BYTE_LIMIT) break;
-      }
-      payload.truncated = true;
-    }
+    const rawEntries = proj ? await scanProjectGitFiles(proj) : [];
+    const payload = buildBoundedFilesPayload(proj, rawEntries, FILES_RESPONSE_BYTE_LIMIT);
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify(payload));
     return;
@@ -3919,32 +3964,12 @@ async function handleRequest(req, res, { onShutdown } = {}) {
       return;
     }
 
-    if (path.isAbsolute(filePath) || /^[/\\]/.test(filePath) || filePath.split(/[/\\]/).includes('..')) {
-      sendJson(res, 400, { ok: false, error: 'filePath must be a safe relative path inside worktreePath' });
+    const pathCheck = validateOpenDiffTargetPath(resolvedWt, filePath);
+    if (!pathCheck.ok) {
+      sendJson(res, 400, { ok: false, error: pathCheck.error });
       return;
     }
-
-    const resolvedFilePath = path.resolve(resolvedWt, filePath);
-    const rel = path.relative(resolvedWt, resolvedFilePath);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      sendJson(res, 400, { ok: false, error: 'filePath escapes worktreePath' });
-      return;
-    }
-
-    try {
-      if (fs.existsSync(resolvedFilePath) && fs.existsSync(resolvedWt)) {
-        const realWt = fs.realpathSync(resolvedWt);
-        const realFile = fs.realpathSync(resolvedFilePath);
-        const realRel = path.relative(realWt, realFile);
-        if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
-          sendJson(res, 400, { ok: false, error: 'filePath escapes worktreePath via symlink' });
-          return;
-        }
-      }
-    } catch {
-      sendJson(res, 400, { ok: false, error: 'Unable to verify filePath inside worktreePath' });
-      return;
-    }
+    const { resolvedFilePath } = pathCheck;
 
     const rpcRes = await execJson(
       orcaBin,
