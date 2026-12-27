@@ -32,6 +32,7 @@ const MAX_SSE_CLIENTS = 64;
 const SSE_KEEPALIVE_INTERVAL_MS = 20000;
 const SNAPSHOT_COMPACT_BYTE_THRESHOLD = 800 * 1024;
 const SNAPSHOT_HARD_BYTE_LIMIT = 920 * 1024;
+const FILES_RESPONSE_BYTE_LIMIT = 880 * 1024;
 const POLL_ACTIVE_INTERVAL_MS = 1500;
 const POLL_IDLE_INTERVAL_MS = 15000;
 const POLL_EVENT_DEBOUNCE_MS = 200;
@@ -1277,25 +1278,10 @@ function registerOrUpdateMember(m) {
   return memberObj;
 }
 
-function trimProjectForCompact(proj, { maxFiles = 80, maxPosts = 100, maxActivities = 100, maxMembers = 100 } = {}) {
+function trimProjectForCompact(proj, { maxPosts = 100, maxActivities = 100, maxMembers = 100 } = {}) {
   if (!proj || typeof proj !== 'object') return proj;
-  const trimmedFiles = {};
-  if (proj.worktreeFiles && typeof proj.worktreeFiles === 'object') {
-    for (const [wtId, info] of Object.entries(proj.worktreeFiles)) {
-      if (info && typeof info === 'object' && Array.isArray(info.files)) {
-        trimmedFiles[wtId] = {
-          ...info,
-          files: info.files.slice(0, maxFiles),
-          truncated: info.files.length > maxFiles || Boolean(info.truncated)
-        };
-      } else {
-        trimmedFiles[wtId] = info;
-      }
-    }
-  }
   return {
     ...proj,
-    worktreeFiles: trimmedFiles,
     members: Array.isArray(proj.members)
       ? proj.members.slice(0, maxMembers).map(m => ({
           ...m,
@@ -1317,6 +1303,32 @@ function trimProjectForCompact(proj, { maxFiles = 80, maxPosts = 100, maxActivit
   };
 }
 
+function slimWorkspaceRecord(w) {
+  if (!w || typeof w !== 'object') return w;
+  return {
+    id: w.id,
+    worktreeId: w.worktreeId,
+    path: w.path,
+    branch: w.branch,
+    displayName: w.displayName,
+    repoId: w.repoId,
+    projectId: w.projectId,
+    isMainWorktree: Boolean(w.isMainWorktree),
+    isArchived: Boolean(w.isArchived),
+    status: w.status,
+    liveTerminalCount: Number(w.liveTerminalCount || 0),
+    lastActivityAt: Number(w.lastActivityAt || 0)
+  };
+}
+
+// Project file lists are fetched on demand by GET /api/files. Keep them out of
+// snapshots and orca_update broadcasts so the live stream stays small.
+function slimProjectForWire(proj) {
+  if (!proj || typeof proj !== 'object') return proj;
+  const { worktreeFiles, fileCollisions, ...rest } = proj;
+  return rest;
+}
+
 function getSnapshot({ compact = false, aggressive = false } = {}) {
   const base = {
     type: 'snapshot',
@@ -1325,10 +1337,10 @@ function getSnapshot({ compact = false, aggressive = false } = {}) {
     members,
     posts,
     activities,
-    worktrees,
+    worktrees: worktrees.map(slimWorkspaceRecord),
     terminals,
-    processes,
-    orcaProjects,
+    processes: processes.map(slimWorkspaceRecord),
+    orcaProjects: orcaProjects.map(slimProjectForWire),
     activeOrcaProjectId,
     activeOrcaWorktreeId,
     activeWorkspaceListId,
@@ -1368,12 +1380,12 @@ function getSnapshot({ compact = false, aggressive = false } = {}) {
       preview: typeof t?.preview === 'string' && t.preview.length > 160 ? truncateText(t.preview, 160) : t?.preview
     })),
     processes: [],
-    orcaProjects: orcaProjects.map(proj =>
+    orcaProjects: base.orcaProjects.map(proj =>
       trimProjectForCompact(
         proj,
         aggressive
-          ? { maxFiles: 20, maxPosts: 30, maxActivities: 30, maxMembers: 50 }
-          : { maxFiles: 80, maxPosts: 100, maxActivities: 100, maxMembers: 100 }
+          ? { maxPosts: 30, maxActivities: 30, maxMembers: 50 }
+          : { maxPosts: 100, maxActivities: 100, maxMembers: 100 }
       )
     )
   };
@@ -2714,6 +2726,80 @@ function mapOrcaState(state) {
   return 'waiting';
 }
 
+function isLiveTerminalRecord(t) {
+  if (!t || t.orphaned || t.connected === false) return false;
+  const verdict = String(t.verdict || '').toLowerCase();
+  return !['exited', 'closed', 'failed', 'error'].includes(verdict);
+}
+
+const TERMINAL_AGENT_STATES = new Set([
+  'done', 'completed', 'finished', 'cancelled', 'canceled', 'killed', 'exited',
+  'stopped', 'failed', 'error', 'errored', 'aborted'
+]);
+
+function isLiveAgentRecord(ag) {
+  if (!ag) return false;
+  const raw = String(ag.state || ag.mainAgent?.state || ag.status || '').toLowerCase();
+  return !TERMINAL_AGENT_STATES.has(raw);
+}
+
+function worktreeProjectKey(w, wtMeta = {}) {
+  return w?.repoId || wtMeta.repoId || wtMeta.projectId || w?.repo || path.basename(w?.path || '') || 'orca-project';
+}
+
+function isWorkingWorktreeStatus(w) {
+  return Boolean(w?.isActive) || ['active', 'working'].includes(String(w?.status || '').toLowerCase());
+}
+
+function collectLiveTerminalWorktreeKeys(termList) {
+  const keys = new Set();
+  for (const t of termList) {
+    if (t.worktreeId) keys.add(t.worktreeId);
+    if (t.worktreePath) keys.add(path.resolve(t.worktreePath));
+  }
+  return keys;
+}
+
+function isLiveOrRecentWorktree(w, liveTermWtKeys, recentCutoff) {
+  if (!w || !w.path || w.workspaceKind === 'folder-workspace' || w.isArchived) return false;
+  const resolvedPath = path.resolve(w.path);
+  const hasLiveTerm = [w.worktreeId, w.id, w.path, resolvedPath].filter(Boolean).some(k => liveTermWtKeys.has(k));
+  const hasLiveAgent = Array.isArray(w.agents) && w.agents.some(isLiveAgentRecord);
+  const isRecent = Number(w.lastActivityAt || 0) >= recentCutoff;
+  return hasLiveTerm || hasLiveAgent || isWorkingWorktreeStatus(w) || isRecent;
+}
+
+function aggregateWorktreeFiles(entries) {
+  const worktreeFiles = {};
+  const pathOccurrences = new Map();
+  let totalFiles = 0;
+  for (const entry of entries) {
+    if (!entry || !entry.wtId || Object.prototype.hasOwnProperty.call(worktreeFiles, entry.wtId)) continue;
+    const files = Array.isArray(entry.files) ? entry.files : [];
+    worktreeFiles[entry.wtId] = files;
+    totalFiles += files.length;
+    for (const fileEntry of files) {
+      if (!pathOccurrences.has(fileEntry.path)) pathOccurrences.set(fileEntry.path, []);
+      pathOccurrences.get(fileEntry.path).push({
+        worktreeId: entry.wtId,
+        branch: entry.branch || 'worktree',
+        status: fileEntry.status
+      });
+    }
+  }
+  const fileCollisions = [];
+  const collisionCounts = new Map();
+  for (const [filePath, occurrences] of pathOccurrences.entries()) {
+    if (occurrences.length < 2) continue;
+    fileCollisions.push({ path: filePath, worktrees: occurrences });
+    for (const occ of occurrences) {
+      collisionCounts.set(occ.worktreeId, (collisionCounts.get(occ.worktreeId) || 0) + 1);
+    }
+  }
+  fileCollisions.sort((a, b) => (b.worktrees.length - a.worktrees.length) || a.path.localeCompare(b.path));
+  return { worktreeFiles, fileCollisions, collisionCounts, totalFiles };
+}
+
 function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new Map()) {
   const wtListById = new Map();
   for (const w of wtList) {
@@ -2723,7 +2809,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
 
   const termsByPane = new Map();
   const termsByWorktree = new Map();
-  for (const t of termList) {
+  for (const t of (Array.isArray(termList) ? termList : []).filter(isLiveTerminalRecord)) {
     if (t.tabId && t.leafId) termsByPane.set(`${t.tabId}:${t.leafId}`, t);
     if (t.recordedPaneKey) termsByPane.set(t.recordedPaneKey, t);
     const wtKey = t.worktreeId || t.worktreePath;
@@ -2734,12 +2820,12 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
   }
 
   // Group worktree ps entries (falling back to wtList if psWorktrees is empty)
-  const sourceWorktrees = psWorktrees.length ? psWorktrees : wtList;
+  const sourceWorktrees = (psWorktrees.length ? psWorktrees : wtList).filter(w => w && !w.isArchived);
   const projectGroups = new Map();
 
   for (const w of sourceWorktrees) {
     const wtMeta = wtListById.get(w.worktreeId || w.id) || wtListById.get(w.path) || {};
-    const projectKey = w.repoId || wtMeta.repoId || wtMeta.projectId || w.repo || path.basename(w.path || '') || 'orca-project';
+    const projectKey = worktreeProjectKey(w, wtMeta);
     const projectName = w.repo || (wtMeta.projectId ? wtMeta.projectId.split('/').pop() : null) || path.basename(w.path || '') || 'Orca Project';
 
     if (!projectGroups.has(projectKey)) {
@@ -2752,7 +2838,9 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       });
     }
     const grp = projectGroups.get(projectKey);
-    grp.worktrees.push({ ...wtMeta, ...w });
+    const merged = { ...wtMeta, ...w };
+    merged.agents = Array.isArray(merged.agents) ? merged.agents.filter(isLiveAgentRecord) : [];
+    grp.worktrees.push(merged);
     grp.lastActivityAt = Math.max(grp.lastActivityAt, Number(w.lastActivityAt || 0));
   }
 
@@ -2762,43 +2850,38 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
     const orderedWts = [...grp.worktrees].sort((a, b) => (a.isMainWorktree ? -1 : 1) - (b.isMainWorktree ? -1 : 1) || (b.lastActivityAt || 0) - (a.lastActivityAt || 0));
 
     // Precompute per-worktree changed files and cross-worktree collisions for this project
-    const worktreeFiles = {};
-    const pathOccurrences = new Map();
-    let totalChangedFilesCount = 0;
-
+    const fileEntries = [];
     for (const w of orderedWts) {
       const wtId = w.worktreeId || w.id || w.path;
       const wtLabel = w.displayName || (w.branch ? w.branch.replace(/^refs\/heads\//, '') : '') || path.basename(w.path || '') || 'worktree';
       const branchShort = (w.branch || '').replace(/^refs\/heads\//, '') || wtLabel;
       const resolvedWtPath = w.path ? path.resolve(w.path) : '';
       const files = (resolvedWtPath && gitFilesByPath.get(resolvedWtPath)) || [];
-      if (!worktreeFiles[wtId]) {
-        worktreeFiles[wtId] = files;
-        totalChangedFilesCount += files.length;
-        for (const fileEntry of files) {
-          if (!pathOccurrences.has(fileEntry.path)) {
-            pathOccurrences.set(fileEntry.path, []);
-          }
-          pathOccurrences.get(fileEntry.path).push({
-            worktreeId: wtId,
-            branch: branchShort,
-            status: fileEntry.status
-          });
-        }
-      }
+      fileEntries.push({ wtId, branch: branchShort, files });
+    }
+    const {
+      worktreeFiles,
+      fileCollisions,
+      collisionCounts: wtCollisionCounts,
+      totalFiles: totalChangedFilesCount
+    } = aggregateWorktreeFiles(fileEntries);
+
+    function isWorktreeLiveActive(w, wtTerms) {
+      const agents = Array.isArray(w.agents) ? w.agents : [];
+      const hasActiveAgent = agents.some(ag => ['active', 'blocked'].includes(mapOrcaState(ag.state || ag.mainAgent?.state)));
+      return wtTerms.length > 0 || hasActiveAgent || isWorkingWorktreeStatus(w);
     }
 
-    const fileCollisions = [];
-    const wtCollisionCounts = new Map();
-    for (const [filePath, occurrences] of pathOccurrences.entries()) {
-      if (occurrences.length >= 2) {
-        fileCollisions.push({ path: filePath, worktrees: occurrences });
-        for (const occ of occurrences) {
-          wtCollisionCounts.set(occ.worktreeId, (wtCollisionCounts.get(occ.worktreeId) || 0) + 1);
-        }
+    let liveWorktreeCount = 0;
+    let liveTerminalCount = 0;
+    for (const w of orderedWts) {
+      const wtId = w.worktreeId || w.id || w.path;
+      const wtTerms = termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || [];
+      liveTerminalCount += wtTerms.length;
+      if (isWorktreeLiveActive(w, wtTerms)) {
+        liveWorktreeCount += 1;
       }
     }
-    fileCollisions.sort((a, b) => (b.worktrees.length - a.worktrees.length) || a.path.localeCompare(b.path));
 
     const rootHandle = `@${slugify(grp.name, 'project')}`;
     const projMembers = [
@@ -2808,9 +2891,11 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
         model: 'orca-ade',
         avatarBg: '#18181b',
         icon: 'crown',
-        scope: `${grp.worktrees.length} worktree${grp.worktrees.length === 1 ? '' : 's'}`,
+        scope: liveWorktreeCount > 0
+          ? `${liveWorktreeCount} active worktree${liveWorktreeCount === 1 ? '' : 's'}${grp.worktrees.length > liveWorktreeCount ? ` of ${grp.worktrees.length}` : ''}`
+          : 'No active worktrees',
         tags: ['@project'],
-        liveState: 'active',
+        liveState: liveWorktreeCount > 0 ? 'active' : 'waiting',
         repoId: grp.rawId || '',
         worktreeId: null,
         worktreePath: '',
@@ -2873,30 +2958,33 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       const wtPath = w.path || '';
       const wtChangedCount = (worktreeFiles[wtId] || []).length;
       const wtCollisionCount = wtCollisionCounts.get(wtId) || 0;
-      const agents = Array.isArray(w.agents) ? w.agents : [];
+      const agents = w.agents;
       const wtTerms = termsByWorktree.get(wtId) || termsByWorktree.get(w.path) || [];
       const primaryWtTerm = wtTerms.find(t => t.connected && t.writable) || wtTerms.find(t => t.connected) || wtTerms[0] || null;
       const primaryTermHandle = primaryWtTerm ? (primaryWtTerm.handle || null) : null;
-      totalTerminals += Number(w.liveTerminalCount || wtTerms.length || 0);
+      totalTerminals += wtTerms.length;
 
       // Determine parent node for this worktree
       const parentWtHandle = (w.parentWorktreeId && wtHandleById.get(w.parentWorktreeId)) || rootHandle;
       let wtNodeHandle = parentWtHandle;
+      const wtIsActive = isWorktreeLiveActive(w, wtTerms);
 
-      // Create a worktree node when this worktree is a child worktree, has live terminals, or has >1 agents / 0 agents with activity
-      if (!w.isMainWorktree || agents.length === 0 || wtTerms.length > 0) {
+      // Only show worktrees that actually have live activity. Idle/closed worktrees stay out of the live map and team.
+      if (wtIsActive) {
         wtNodeHandle = uniqueHandle(`wt-${wtSlug}`);
-        const wtLive = (w.liveTerminalCount > 0 || w.status === 'active' || wtTerms.some(t => t.connected)) ? 'active' : 'waiting';
-        if (wtLive === 'active') activeCount++;
+        activeCount++;
+        const linkedSummary = Array.isArray(w.linkedItems) && w.linkedItems.length
+          ? ` · ${w.linkedItems.map(li => `${li.type.toUpperCase()} #${li.number}`).join(', ')}`
+          : '';
         projMembers.push({
           id: wtNodeHandle,
           role: w.isMainWorktree ? 'Main Worktree' : 'Worktree',
           model: branchShort,
           avatarBg: w.isMainWorktree ? '#334155' : '#0284c7',
           icon: 'git',
-          scope: w.path || branchShort,
+          scope: `${w.path || branchShort}${linkedSummary}`,
           tags: ['@worktree'],
-          liveState: wtLive,
+          liveState: 'active',
           worktreeId: wtId,
           workspaceId,
           workspaceListId,
@@ -2910,13 +2998,6 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
           retiredAtPost: null
         });
         wtHandleById.set(wtId, wtNodeHandle);
-
-        const linkedSummary = Array.isArray(w.linkedItems) && w.linkedItems.length
-          ? ` (${w.linkedItems.map(li => `${li.type.toUpperCase()} #${li.number}`).join(', ')})`
-          : '';
-        if (wtTerms.length > 0 || agents.length > 0 || !w.isMainWorktree) {
-          pushPost(parentWtHandle, [wtNodeHandle], `Worktree \`${branchShort}\`${linkedSummary} (${w.liveTerminalCount || 0} live terminals, ${agents.length} agents).`, w.lastActivityAt);
-        }
       } else {
         wtHandleById.set(wtId, rootHandle);
       }
@@ -2998,7 +3079,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
         }
 
         if (Array.isArray(ag.children)) {
-          for (const child of ag.children) {
+          for (const child of ag.children.filter(isLiveAgentRecord)) {
             registerAgentNode({ ...child, parentPaneKey: child.parentPaneKey || paneKey }, handle);
           }
         }
@@ -3018,8 +3099,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
         const detected = detectAgentType(`${term.title || ''} ${term.preview || ''}`);
         const meta = AGENT_TYPE_META[detected] || AGENT_TYPE_META.terminal;
         const termHandle = uniqueHandle(`${detected}-${slugify(term.title || 'term', 'term').slice(0, 18)}`);
-        const isLiveTerm = Boolean(term.connected);
-        if (isLiveTerm) activeCount++;
+        activeCount++;
 
         projMembers.push({
           id: termHandle,
@@ -3029,7 +3109,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
           icon: meta.icon,
           scope: truncateText(term.preview || term.worktreePath || term.title || 'Orca terminal', 120),
           tags: [`@${detected}`, '@terminal'],
-          liveState: isLiveTerm ? 'active' : 'waiting',
+          liveState: 'active',
           worktreeId: wtId,
           worktreePath: wtPath,
           branch: branchShort,
@@ -3040,8 +3120,6 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
           joinedAtPost: 0,
           retiredAtPost: null
         });
-
-        pushPost(wtNodeHandle, [termHandle], `Terminal \`${term.title || 'Shell'}\`${term.preview ? `: ${truncateText(term.preview, 180)}` : ''}`, w.lastActivityAt);
       }
     }
 
@@ -3050,7 +3128,7 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
       id: grp.id,
       rawId: grp.rawId,
       name: grp.name,
-      worktreeCount: grp.worktrees.length,
+      worktreeCount: liveWorktreeCount,
       agentCount: totalAgents,
       terminalCount: totalTerminals,
       activeCount,
@@ -3074,6 +3152,93 @@ function buildOrcaProjects(wtList, psWorktrees, termList, gitFilesByPath = new M
   );
 
   return built;
+}
+
+async function scanProjectGitFiles(proj) {
+  if (!proj || !proj.rawId) return [];
+  const wtListById = new Map();
+  for (const w of worktrees) {
+    if (w?.id) wtListById.set(w.id, w);
+    if (w?.path) wtListById.set(w.path, w);
+  }
+  const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  const liveTermWtKeys = collectLiveTerminalWorktreeKeys(terminals);
+  const sourceWorktrees = (processes.length ? processes : worktrees).filter(w => w && !w.isArchived);
+  const matching = [];
+  const seen = new Set();
+  for (const w of sourceWorktrees) {
+    if (!isLiveOrRecentWorktree(w, liveTermWtKeys, recentCutoff)) continue;
+    const wtMeta = wtListById.get(w.worktreeId || w.id) || wtListById.get(w.path) || {};
+    if (worktreeProjectKey(w, wtMeta) !== proj.rawId) continue;
+    const wtId = w.worktreeId || w.id || w.path;
+    if (seen.has(wtId)) continue;
+    seen.add(wtId);
+    matching.push({
+      wtId,
+      path: w.path,
+      workspaceKind: w.workspaceKind,
+      branch: (w.branch || w.displayName || '').replace(/^refs\/heads\//, '')
+    });
+  }
+  const filesByWt = new Map();
+  await Promise.all(matching.map(async m => {
+    filesByWt.set(m.wtId, await scanWorktreeGitFiles(m.path, m.workspaceKind));
+  }));
+  return matching.map(m => ({
+    wtId: m.wtId,
+    branch: m.branch || 'worktree',
+    files: filesByWt.get(m.wtId) || []
+  }));
+}
+
+export function buildBoundedFilesPayload(proj, rawEntries, byteLimit = FILES_RESPONSE_BYTE_LIMIT) {
+  const entries = Array.isArray(rawEntries) ? rawEntries : [];
+  const fullAgg = aggregateWorktreeFiles(entries);
+  const memberCounts = {};
+  for (const [wtId, files] of Object.entries(fullAgg.worktreeFiles)) {
+    memberCounts[wtId] = {
+      changedFilesCount: files.length,
+      collisionCount: fullAgg.collisionCounts.get(wtId) || 0
+    };
+  }
+  const counts = {
+    totalFiles: fullAgg.totalFiles,
+    totalCollisions: fullAgg.fileCollisions.length,
+    worktrees: memberCounts
+  };
+  const makePayload = (worktreeFiles, fileCollisions, truncated) => ({
+    ok: true,
+    projectId: proj ? proj.id : null,
+    worktreeFiles,
+    fileCollisions,
+    counts,
+    ...(truncated ? { truncated: true } : {})
+  });
+
+  let payload = makePayload(fullAgg.worktreeFiles, fullAgg.fileCollisions, false);
+  if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= byteLimit) {
+    return payload;
+  }
+
+  for (const maxFiles of [150, 60, 25, 10, 0]) {
+    const slicedWorktreeFiles = {};
+    for (const [wtId, files] of Object.entries(fullAgg.worktreeFiles)) {
+      slicedWorktreeFiles[wtId] = files.slice(0, maxFiles);
+    }
+    payload = makePayload(slicedWorktreeFiles, fullAgg.fileCollisions, true);
+    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= byteLimit) {
+      return payload;
+    }
+  }
+
+  for (const maxCollisions of [50, 10, 0]) {
+    payload = makePayload({}, fullAgg.fileCollisions.slice(0, maxCollisions), true);
+    if (Buffer.byteLength(JSON.stringify(payload), 'utf8') <= byteLimit) {
+      return payload;
+    }
+  }
+
+  return makePayload({}, [], true);
 }
 
 let pollInFlight = false;
@@ -3216,13 +3381,18 @@ async function pollOrca() {
           agentType: detected,
           agentMeta: AGENT_TYPE_META[detected]
         };
-      });
+      }).filter(isLiveTerminalRecord);
 
+      const liveTermWtKeys = collectLiveTerminalWorktreeKeys(newTerminals);
+
+      // Only scan git state for worktrees that are live, active, or recently touched.
+      // Selected-project files are refreshed on demand by GET /api/files with the same predicate.
+      const recentCutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+      const allWorktreeEntries = psWorktrees.length ? psWorktrees : newWorktrees;
       const gitTargets = new Map();
-      for (const w of (psWorktrees.length ? psWorktrees : newWorktrees)) {
-        if (w && w.path && w.workspaceKind !== 'folder-workspace') {
-          gitTargets.set(path.resolve(w.path), { path: w.path, workspaceKind: w.workspaceKind });
-        }
+      for (const w of allWorktreeEntries) {
+        if (!isLiveOrRecentWorktree(w, liveTermWtKeys, recentCutoff)) continue;
+        gitTargets.set(path.resolve(w.path), { path: w.path, workspaceKind: w.workspaceKind });
       }
       const gitFilesByPath = new Map();
       await Promise.all(
@@ -3255,9 +3425,9 @@ async function pollOrca() {
 
       if (changed) {
         broadcast('orca_update', {
-          worktrees,
+          worktrees: worktrees.map(slimWorkspaceRecord),
           terminals,
-          orcaProjects,
+          orcaProjects: orcaProjects.map(slimProjectForWire),
           orcaStatus,
           activeOrcaProjectId,
           activeOrcaWorktreeId,
@@ -3403,6 +3573,55 @@ function hasValidBridgeToken(req) {
   return crypto.timingSafeEqual(a, b);
 }
 
+export function validateOpenDiffTargetPath(resolvedWt, filePath) {
+  if (path.isAbsolute(filePath) || /^[/\\]/.test(filePath) || filePath.split(/[/\\]/).includes('..')) {
+    return { ok: false, error: 'filePath must be a safe relative path inside worktreePath' };
+  }
+
+  const resolvedFilePath = path.resolve(resolvedWt, filePath);
+  const rel = path.relative(resolvedWt, resolvedFilePath);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    return { ok: false, error: 'filePath escapes worktreePath' };
+  }
+
+  try {
+    const realWt = fs.realpathSync(resolvedWt);
+    let fileExistsAsLinkOrNode = false;
+    try {
+      fs.lstatSync(resolvedFilePath);
+      fileExistsAsLinkOrNode = true;
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    if (fileExistsAsLinkOrNode) {
+      let realFile;
+      try {
+        realFile = fs.realpathSync(resolvedFilePath);
+      } catch {
+        return { ok: false, error: 'filePath symlink target is missing or escapes worktreePath' };
+      }
+      const realRel = path.relative(realWt, realFile);
+      if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
+        return { ok: false, error: 'filePath escapes worktreePath via symlink' };
+      }
+    } else {
+      let checkDir = path.dirname(resolvedFilePath);
+      while (!fs.existsSync(checkDir) && checkDir !== path.dirname(checkDir)) {
+        checkDir = path.dirname(checkDir);
+      }
+      const realParent = fs.realpathSync(checkDir);
+      const parentRel = path.relative(realWt, realParent);
+      if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
+        return { ok: false, error: 'filePath escapes worktreePath via symlink' };
+      }
+    }
+  } catch {
+    return { ok: false, error: 'Unable to verify filePath inside worktreePath' };
+  }
+
+  return { ok: true, resolvedFilePath };
+}
+
 // HTTP Request Handler
 async function handleRequest(req, res, { onShutdown } = {}) {
   applySecurityHeaders(res);
@@ -3516,10 +3735,10 @@ async function handleRequest(req, res, { onShutdown } = {}) {
 
     sseClientCleanups.set(res, cleanupSseClient);
 
-    // Send immediate initial snapshot
-    const snapshot = getSnapshot();
+    // Send immediate initial snapshot (compacted when over threshold)
+    const { json: snapshotJson } = buildSnapshotPayload();
     try {
-      res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      res.write(`event: snapshot\ndata: ${snapshotJson}\n\n`);
     } catch {
       cleanupSseClient();
       return;
@@ -3715,12 +3934,10 @@ async function handleRequest(req, res, { onShutdown } = {}) {
     } else {
       proj = orcaProjects[0] || null;
     }
-    sendJson(res, 200, {
-      ok: true,
-      projectId: proj ? proj.id : null,
-      worktreeFiles: proj ? (proj.worktreeFiles || {}) : {},
-      fileCollisions: proj ? (proj.fileCollisions || []) : []
-    });
+    const rawEntries = proj ? await scanProjectGitFiles(proj) : [];
+    const payload = buildBoundedFilesPayload(proj, rawEntries, FILES_RESPONSE_BYTE_LIMIT);
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify(payload));
     return;
   }
 
@@ -3747,32 +3964,12 @@ async function handleRequest(req, res, { onShutdown } = {}) {
       return;
     }
 
-    if (path.isAbsolute(filePath) || /^[/\\]/.test(filePath) || filePath.split(/[/\\]/).includes('..')) {
-      sendJson(res, 400, { ok: false, error: 'filePath must be a safe relative path inside worktreePath' });
+    const pathCheck = validateOpenDiffTargetPath(resolvedWt, filePath);
+    if (!pathCheck.ok) {
+      sendJson(res, 400, { ok: false, error: pathCheck.error });
       return;
     }
-
-    const resolvedFilePath = path.resolve(resolvedWt, filePath);
-    const rel = path.relative(resolvedWt, resolvedFilePath);
-    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-      sendJson(res, 400, { ok: false, error: 'filePath escapes worktreePath' });
-      return;
-    }
-
-    try {
-      if (fs.existsSync(resolvedFilePath) && fs.existsSync(resolvedWt)) {
-        const realWt = fs.realpathSync(resolvedWt);
-        const realFile = fs.realpathSync(resolvedFilePath);
-        const realRel = path.relative(realWt, realFile);
-        if (!realRel || realRel.startsWith('..') || path.isAbsolute(realRel)) {
-          sendJson(res, 400, { ok: false, error: 'filePath escapes worktreePath via symlink' });
-          return;
-        }
-      }
-    } catch {
-      sendJson(res, 400, { ok: false, error: 'Unable to verify filePath inside worktreePath' });
-      return;
-    }
+    const { resolvedFilePath } = pathCheck;
 
     const rpcRes = await execJson(
       orcaBin,
